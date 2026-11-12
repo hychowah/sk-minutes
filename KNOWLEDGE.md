@@ -1,41 +1,26 @@
-- Purpose: Reusable technical lessons and constraints for future contributors and sessions
-- Scope: Stable patterns, documentation conventions, and reusable gotchas; excludes chronological work logs and task-local status
-- Status: Active
-- Last validated: 2026-05-07
-- Source of truth for: Reusable repository lessons, constraints, and anti-patterns
+# Knowledge
 
-# Reusable Knowledge
+Non-obvious constraints and open issues. Remove an entry when it stops being true.
 
-## Current Constraints
+## Speech models
 
-- The repository has only an initial implementation foundation so far.
-- Summary integration is validated against at least one OpenAI-compatible backend, but activation still depends on configuring the summary base URL and model.
-- pyannote diarization requires a Hugging Face token with accepted model conditions before live runs can succeed.
-- The repository keeps runtime state under `.minutes-data` in the workspace root and ignores it through git.
+- SenseVoice and pyannote are given in-memory 16 kHz samples, never file paths. File loading is what broke on Windows: FunASR shells out to `ffmpeg` by name, and pyannote's file reader needs `torchcodec`.
+- FunASR prints "ffmpeg is not installed" to stdout when ffmpeg is not on PATH. It is harmless, because FunASR never loads files here.
+- Speaker turns shorter than 1 s are widened before transcription (`pipeline.MIN_CLIP_SECONDS`). Very short clips transcribe badly and once crashed SenseVoice.
+- Models load from `~/.cache/modelscope` when present (`transcriber._cached_or_hub`), so later runs skip the hub check and work offline.
+- WSL2 with the Windows NVIDIA driver uses the GPU with no extra setup. On an RTX 4070, a 15-minute recording takes about 20 s, mostly model loading.
 
-## Patterns To Reuse
+## pyannote
 
-- Keep one owner per type of truth.
-- Prefer linking to the owner document over copying live status.
-- Separate stable reference docs from temporary task docs.
-- Validate each new implementation slice with the narrowest executable check available before widening scope.
-- Commit only curated example outputs under `sample/`; keep full runtime artifacts in the gitignored `.minutes-data` state root.
-- Prefer a normal user-owned state root over `%LOCALAPPDATA%` when external binaries need to read and write the same files on Windows.
-- Add a focused regression test as soon as a new execution path becomes real, especially for file and process orchestration.
-- Persist job-owned request fields in the stored job record as soon as downstream stages depend on them, or later feature flags and language overrides will be lost across worker boundaries.
-- Treat downstream LLM stages as artifact-driven text derivations and record source-artifact provenance in their output metadata.
-- On Windows, FunASR may call `ffmpeg` by name during audio loading even when the app already knows the explicit binary path, so the configured ffmpeg directory must also be injected into `PATH` before transcription.
-- Keep heavyweight real-model audio tests opt-in and fixture-based so they are reproducible without slowing every normal test run.
-- When pyannote is used with the current torch and torchaudio stack in this repo, compatibility shims may be required because pyannote 3.x still expects older torchaudio top-level APIs.
-- On Windows, SpeechBrain lazy imports can also be tripped accidentally by Python's `inspect` path handling, so guard patches may be needed before pyannote model loading succeeds.
-- On Windows, feeding pyannote an in-memory waveform from `soundfile` is a practical way to bypass fragile `torchcodec` file-loading requirements.
-- When speaker-attributed transcript assembly retranscribes diarization windows, pad very short windows before sending them through SenseVoice or the model can fail on degenerate feature shapes.
+- pyannote 3.x predates huggingface_hub 1.x, torch 2.6 and torchaudio 2.9. `diarizer._patch_for_pyannote` restores the APIs it still calls. After upgrading any of these, run one real `--speakers` job.
+- The pipeline is gated. Without a Hugging Face login and accepted terms, `Pipeline.from_pretrained` returns None instead of raising.
 
-## Anti-Patterns To Avoid
+## Install
 
-- Duplicating current status across README, plans, and notes.
-- Treating temporary plan files as canonical repository truth.
-- Writing speculative commands or architecture before implementation exists.
-- Committing raw runtime artifacts from `.minutes-data` when a smaller curated example under `sample/` would do.
-- Storing large model caches inside the synced repository tree.
-- Assuming a path is usable by external tools just because Python can see it.
+- On Linux, pip installs the CUDA build of torch, several GB. CI installs CPU wheels first because the tests use fake models.
+
+## Open issues
+
+- Diarization has not run end to end on Linux. Only pyannote loading was checked (2026-11-12, no token on the WSL machine).
+- The pyannote patches are fragile. Replace them with a pinned, verified set of versions.
+- SenseVoiceSmall gives fragmentary output on quiet, far-field recordings (one 15-minute meeting came out at about 1,460 characters). Qwen3-ASR-1.7B is the model to compare.

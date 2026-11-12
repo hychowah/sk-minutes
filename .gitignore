@@ -1,20 +1,8 @@
-# Python environment and caches
 .venv/
 __pycache__/
-.pytest_cache/
-.pytest-tmp/
-.ruff_cache/
-.mypy_cache/
-.coverage
 *.py[cod]
-*.pyo
-*.pyd
-*.log
+.pytest_cache/
+.ruff_cache/
 
-# Local configuration and runtime state
+# Tokens or other local settings
 .env
-.minutes-data/
-
-# Committed examples stay small and reviewable
-sample/**/normalized.wav
-sample/**/speaker_segments/
