@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import queue
 import re
 import shutil
 import tempfile
 import threading
 import traceback
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -26,8 +28,11 @@ class MeetingError(Exception):
 
 class Meetings:
     """The meetings folder (one folder per recording, see README). Lists and reads meetings and adds uploaded
-    recordings. Uploads are transcribed, with speaker labels, one at a time on a background thread that keeps the
-    SenseVoice and pyannote models loaded. Speaker labels need the Hugging Face login described in the README.
+    recordings. Uploads are transcribed, with speaker labels, one at a time, each in a fresh process that loads the
+    SenseVoice and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
+    while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
+    The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
+    in the README.
     Names passed to read() come from untrusted requests: they are looked up among the folders, never joined into a path.
 
     A meeting's status is queued, transcribing or failed while this process holds a job for it, otherwise ready when
@@ -130,14 +135,17 @@ class Meetings:
             with self._lock:
                 self._jobs[name] = {"status": "transcribing"}
             try:
-                transcribe_recording(
-                    recording,
-                    self._root,
-                    language=language,
-                    speakers=True,
-                    transcriber=self._transcriber,
-                    diarizer=self._diarizer,
-                )
+                # spawn, not fork: this process runs server threads, and the job must start without their state.
+                with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as job:
+                    job.submit(
+                        transcribe_recording,
+                        recording,
+                        self._root,
+                        language=language,
+                        speakers=True,
+                        transcriber=self._transcriber,
+                        diarizer=self._diarizer,
+                    ).result()
             except Exception as exc:  # noqa: BLE001 - one bad recording must not stop the queue
                 traceback.print_exc()
                 with self._lock:
