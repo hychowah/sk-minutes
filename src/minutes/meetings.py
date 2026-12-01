@@ -26,19 +26,25 @@ class MeetingError(Exception):
 
 class Meetings:
     """The meetings folder (one folder per recording, see README). Lists and reads meetings and adds uploaded
-    recordings. Uploads are transcribed one at a time on a background thread that keeps one SenseVoice model loaded.
+    recordings. Uploads are transcribed, with speaker labels, one at a time on a background thread that keeps the
+    SenseVoice and pyannote models loaded. Speaker labels need the Hugging Face login described in the README.
     Names passed to read() come from untrusted requests: they are looked up among the folders, never joined into a path.
 
     A meeting's status is queued, transcribing or failed while this process holds a job for it, otherwise ready when
     it has a transcript and untranscribed when it has none (an upload lost to a restart, or a folder made by hand)."""
 
-    def __init__(self, root: Path, transcriber=None) -> None:
+    def __init__(self, root: Path, transcriber=None, diarizer=None) -> None:
         if transcriber is None:
             from minutes.transcriber import SenseVoiceTranscriber
 
             transcriber = SenseVoiceTranscriber()
+        if diarizer is None:
+            from minutes.diarizer import PyannoteDiarizer
+
+            diarizer = PyannoteDiarizer()
         self._root = root
         self._transcriber = transcriber
+        self._diarizer = diarizer
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, str]] = {}
         self._queue: queue.Queue[tuple[str, Path, str]] = queue.Queue()
@@ -124,7 +130,14 @@ class Meetings:
             with self._lock:
                 self._jobs[name] = {"status": "transcribing"}
             try:
-                transcribe_recording(recording, self._root, language=language, transcriber=self._transcriber)
+                transcribe_recording(
+                    recording,
+                    self._root,
+                    language=language,
+                    speakers=True,
+                    transcriber=self._transcriber,
+                    diarizer=self._diarizer,
+                )
             except Exception as exc:  # noqa: BLE001 - one bad recording must not stop the queue
                 traceback.print_exc()
                 with self._lock:

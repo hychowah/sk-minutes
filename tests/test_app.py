@@ -10,6 +10,7 @@ import pytest
 
 from minutes import cli
 from minutes.audio import find_ffmpeg
+from minutes.diarizer import Turn
 from minutes.meetings import MeetingError, Meetings
 from minutes.pipeline import transcribe_recording
 from minutes.server import make_server
@@ -20,6 +21,16 @@ RELAY = "http://127.0.0.1:3250"
 class FakeTranscriber:
     def transcribe(self, audio, language):
         return f"said in {language}", []
+
+
+class FakeDiarizer:
+    def diarize(self, audio):
+        return [Turn(0.0, 1.0, "SPEAKER_00")]
+
+
+class BrokenDiarizer:
+    def diarize(self, audio):
+        raise RuntimeError("no Hugging Face login")
 
 
 class BrokenTranscriber:
@@ -58,18 +69,19 @@ def test_recording_inside_its_meeting_folder_is_used_in_place(tmp_path, audio):
 
 
 def test_upload_is_transcribed_and_readable(tmp_path, audio):
-    meetings = Meetings(tmp_path, FakeTranscriber())
+    meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
 
     name = add(meetings, "standup.mp3", audio, "yue")
 
     assert name == "standup"
-    assert wait_for(meetings, name, "ready")["documents"] == ["transcript"]
+    assert wait_for(meetings, name, "ready")["documents"] == ["transcript", "speaker_transcript"]
     assert meetings.read(name, "transcript") == "said in yue"
+    assert meetings.read(name, "speaker_transcript") == "[SPEAKER_00 | 00:00:00 -> 00:00:01]\nsaid in yue"
     assert (tmp_path / "standup" / "standup.mp3").read_bytes() == audio
 
 
 def test_taken_and_hostile_names_get_their_own_folders(tmp_path, audio):
-    meetings = Meetings(tmp_path, FakeTranscriber())
+    meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
     (tmp_path / "standup").mkdir()
 
     names = [add(meetings, f, audio) for f in ["standup.mp3", "../x.m4a", ".hidden.m4a", "v1.2 sync.m4a", "noext"]]
@@ -77,12 +89,12 @@ def test_taken_and_hostile_names_get_their_own_folders(tmp_path, audio):
     assert names == ["standup-2", "x", "hidden", "v1.2 sync", "noext"]
     for name in names:
         wait_for(meetings, name, "ready")
-        assert [p.stem for p in (tmp_path / name).iterdir() if not p.name.startswith("transcript")] == [name]
+        assert [p.stem for p in (tmp_path / name).iterdir() if p.suffix not in (".txt", ".json")] == [name]
     assert not list(tmp_path.glob(".upload-*"))
 
 
 def test_read_refuses_unknown_names_and_documents(tmp_path):
-    meetings = Meetings(tmp_path, FakeTranscriber())
+    meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
     (tmp_path / "a").mkdir()
     (tmp_path / "secret.txt").write_text("no", encoding="utf-8")
 
@@ -92,7 +104,7 @@ def test_read_refuses_unknown_names_and_documents(tmp_path):
 
 
 def test_failed_transcription_and_cut_off_upload(tmp_path, audio):
-    meetings = Meetings(tmp_path, BrokenTranscriber())
+    meetings = Meetings(tmp_path, BrokenTranscriber(), FakeDiarizer())
 
     name = add(meetings, "bad.mp3", audio)
     with pytest.raises(MeetingError, match="cut off"):
@@ -112,9 +124,18 @@ def test_failed_transcription_and_cut_off_upload(tmp_path, audio):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["bad", "😀" * 50]
 
 
+def test_failed_speaker_labels_keep_the_transcript(tmp_path, audio):
+    meetings = Meetings(tmp_path, FakeTranscriber(), BrokenDiarizer())
+
+    name = add(meetings, "standup.mp3", audio)
+
+    assert wait_for(meetings, name, "failed")["error"] == "no Hugging Face login"
+    assert meetings.read(name, "transcript") == "said in auto"
+
+
 @pytest.fixture
 def server(tmp_path):
-    server = make_server(Meetings(tmp_path, FakeTranscriber()), 0, [RELAY])
+    server = make_server(Meetings(tmp_path, FakeTranscriber(), FakeDiarizer()), 0, [RELAY])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()

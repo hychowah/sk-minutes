@@ -21,6 +21,5 @@ Non-obvious constraints and open issues. Remove an entry when it stops being tru
 
 ## Open issues
 
-- Diarization has not run end to end on Linux. Only pyannote loading was checked (2026-11-12, no token on the WSL machine).
 - The pyannote patches are fragile. Replace them with a pinned, verified set of versions.
-- SenseVoiceSmall gives fragmentary output on quiet, far-field recordings (one 15-minute meeting came out at about 1,460 characters). Qwen3-ASR-1.7B is the model to compare.
+- SenseVoiceSmall gives fragmentary output on quiet, far-field recordings (one 15-minute meeting came out at about 1,460 characters; transcribing it turn by turn with `--speakers` recovered about 1,660). Qwen3-ASR-1.7B is the model to compare.

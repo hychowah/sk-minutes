@@ -107,7 +107,7 @@ async function show(name, doc) {
   document.body.classList.add('reading');
 
   const status = $('status');
-  const note = meeting.status === 'failed' ? `Transcription failed: ${meeting.error || 'unknown error'}`
+  const note = meeting.status === 'failed' ? `Failed: ${meeting.error || 'unknown error'}`
     : meeting.status === 'queued' ? 'Waiting to be transcribed…'
     : meeting.status === 'transcribing' ? 'Transcribing… this page updates when it is done.'
     : !meeting.documents.includes('transcript') ? 'This meeting has no transcript.' : '';
