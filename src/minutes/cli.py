@@ -1,4 +1,4 @@
-"""Command line entry point: minutes transcribe <recording>."""
+"""Command line entry point: minutes transcribe <recording>, and minutes serve for the web app."""
 
 from __future__ import annotations
 
@@ -9,6 +9,9 @@ from pathlib import Path
 
 from minutes.pipeline import transcribe_recording
 from minutes.transcriber import LANGUAGES
+
+# Relay's Flutter backend and its web page on this computer.
+DEFAULT_RELAY_ORIGINS = "http://127.0.0.1:3250,http://localhost:3250,http://127.0.0.1:3210,http://localhost:3210"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -31,9 +34,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Also write speaker_transcript.txt (needs a Hugging Face login, see README).",
     )
+    serve_parser = commands.add_parser(
+        "serve",
+        help="Serve the Minutes web app: upload recordings and read transcripts, on its own or inside Relay.",
+        description="Serves http://127.0.0.1:<port>. RELAY_ALLOWED_ORIGINS lists the Relay origins that may frame it.",
+    )
+    serve_parser.add_argument("--port", type=int, default=3266)
     args = parser.parse_args(argv)
 
     meetings_dir = Path(os.environ.get("MINUTES_MEETINGS_DIR", "~/meetings")).expanduser()
+    if args.command == "serve":
+        from minutes.meetings import Meetings
+        from minutes.server import serve
+
+        origins = os.environ.get("RELAY_ALLOWED_ORIGINS", DEFAULT_RELAY_ORIGINS).split(",")
+        serve(Meetings(meetings_dir), args.port, [origin.strip() for origin in origins if origin.strip()])
+        return 0
     folder = transcribe_recording(args.recording, meetings_dir, language=args.language, speakers=args.speakers)
     print(folder)
     return 0

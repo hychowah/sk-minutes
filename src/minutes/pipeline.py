@@ -14,6 +14,8 @@ from minutes.audio import SAMPLE_RATE, load_audio
 MERGE_GAP_SECONDS = 0.35
 # Shorter clips transcribe badly and have crashed SenseVoice, so they are widened to this length.
 MIN_CLIP_SECONDS = 1.0
+TRANSCRIPT_FILE = "transcript.txt"
+SPEAKER_TRANSCRIPT_FILE = "speaker_transcript.txt"
 
 
 def transcribe_recording(
@@ -26,7 +28,8 @@ def transcribe_recording(
     diarizer=None,
 ) -> Path:
     """Write <meetings_dir>/<source name>/ with a copy of the recording, transcript.txt, transcript.json
-    and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept."""
+    and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept.
+    A recording that is already inside its meeting folder (<meetings_dir>/<stem>/<name>) is used where it is."""
     audio = load_audio(source)
 
     folder = meetings_dir / source.stem
@@ -39,7 +42,7 @@ def transcribe_recording(
 
         transcriber = SenseVoiceTranscriber()
     text, raw = transcriber.transcribe(audio, language)
-    (folder / "transcript.txt").write_text(text, encoding="utf-8")
+    (folder / TRANSCRIPT_FILE).write_text(text, encoding="utf-8")
     (folder / "transcript.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if speakers:
@@ -48,7 +51,7 @@ def transcribe_recording(
 
             diarizer = PyannoteDiarizer()
         transcript = _speaker_transcript(audio, diarizer.diarize(audio), transcriber, language)
-        (folder / "speaker_transcript.txt").write_text(transcript, encoding="utf-8")
+        (folder / SPEAKER_TRANSCRIPT_FILE).write_text(transcript, encoding="utf-8")
 
     return folder
 

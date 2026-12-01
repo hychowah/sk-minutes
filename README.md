@@ -41,6 +41,8 @@ The command prints the folder it wrote. Any audio or video format that ffmpeg re
 
 Quiet or distant recordings come out patchy. Record close to the people talking.
 
+To transcribe a meeting again, for example with another `--language`, give it the copy in its own folder: `minutes transcribe ~/meetings/weekly-sync/weekly-sync.m4a --language yue`.
+
 ## Speaker labels
 
 `--speakers` adds `speaker_transcript.txt`, with each passage labelled by speaker and time. It needs a free Hugging Face account:
@@ -51,9 +53,30 @@ Quiet or distant recordings come out patchy. Record close to the people talking.
 
 Speaker labels have only been tested on Windows so far.
 
+## Use it from your other devices
+
+`minutes serve` starts a small web app on `http://127.0.0.1:3266` (`--port` to change it). In it you can:
+
+- upload a recording from any device that reaches it, pick its language, and watch it get transcribed on this computer;
+- browse your meetings and read each one's transcript, speaker transcript and `summary.md`.
+
+An upload becomes a meeting named after the file. If that name is taken, it gets `-2`, `-3` and so on, so nothing is overwritten. Uploads are transcribed one at a time. A server restart drops uploads still waiting; their meetings show "No transcript" and can be transcribed with `minutes transcribe` as above.
+
+There is no login: anyone who can reach the port can upload and read. Keep it on this computer and a private network, such as a Tailscale forward to the port.
+
+### In Relay
+
+Minutes is a Relay app. Add it to Relay's apps file:
+
+```json
+{ "id": "minutes", "name": "Minutes", "serverUrl": "http://127.0.0.1:3266", "browserUrl": "http://<address your devices reach>:<port>" }
+```
+
+Set `RELAY_ALLOWED_ORIGINS` for `minutes serve` to the Relay addresses that open it, separated by commas. It defaults to Relay on this computer. In Relay, the agent can list meetings, read their documents and open one in the Minutes tab. On a phone without the Relay app, open the `browserUrl` in the phone's browser.
+
 ## Privacy
 
-Recordings and transcripts never leave your computer. The network is only used to fetch the models.
+Recordings are transcribed on your computer. The network is used to fetch the models and, with `minutes serve`, to carry uploads and transcripts between your devices and this computer. When Minutes is added to Relay, the Relay agent can read transcripts and summaries, and sends what it reads to Relay's model provider.
 
 ## Example
 

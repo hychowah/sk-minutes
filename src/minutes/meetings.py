@@ -1,0 +1,147 @@
+"""The meetings folder as a collection: list meetings, read their documents, and add uploaded recordings."""
+
+from __future__ import annotations
+
+import queue
+import re
+import shutil
+import tempfile
+import threading
+import traceback
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
+
+from minutes.pipeline import SPEAKER_TRANSCRIPT_FILE, TRANSCRIPT_FILE, transcribe_recording
+from minutes.transcriber import LANGUAGES
+
+DOCUMENTS = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
+_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class MeetingError(Exception):
+    """A request the meetings folder cannot satisfy; the message is meant for the user."""
+
+
+class Meetings:
+    """The meetings folder (one folder per recording, see README). Lists and reads meetings and adds uploaded
+    recordings. Uploads are transcribed one at a time on a background thread that keeps one SenseVoice model loaded.
+    Names passed to read() come from untrusted requests: they are looked up among the folders, never joined into a path.
+
+    A meeting's status is queued, transcribing or failed while this process holds a job for it, otherwise ready when
+    it has a transcript and untranscribed when it has none (an upload lost to a restart, or a folder made by hand)."""
+
+    def __init__(self, root: Path, transcriber=None) -> None:
+        if transcriber is None:
+            from minutes.transcriber import SenseVoiceTranscriber
+
+            transcriber = SenseVoiceTranscriber()
+        self._root = root
+        self._transcriber = transcriber
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, str]] = {}
+        self._queue: queue.Queue[tuple[str, Path, str]] = queue.Queue()
+        root.mkdir(parents=True, exist_ok=True)
+        threading.Thread(target=self._work, name="transcribe", daemon=True).start()
+
+    def list(self) -> list[dict]:
+        """Every meeting, newest first: {name, status, error?, documents, modified}."""
+        folders = sorted(self._folders(), key=lambda folder: folder.stat().st_mtime, reverse=True)
+        with self._lock:
+            jobs = {name: dict(job) for name, job in self._jobs.items()}
+        meetings = []
+        for folder in folders:
+            documents = [document for document, file in DOCUMENTS.items() if (folder / file).is_file()]
+            meeting = jobs.get(folder.name) or {"status": "ready" if "transcript" in documents else "untranscribed"}
+            meeting.update(
+                name=folder.name,
+                documents=documents,
+                modified=datetime.fromtimestamp(folder.stat().st_mtime).isoformat(timespec="minutes"),
+            )
+            meetings.append(meeting)
+        return meetings
+
+    def read(self, name: str, document: str) -> str:
+        if document not in DOCUMENTS:
+            raise MeetingError(f"Unknown document {document!r}. Use one of: {', '.join(DOCUMENTS)}.")
+        folder = next((folder for folder in self._folders() if folder.name == name), None)
+        if folder is None:
+            raise MeetingError(f"No meeting named {name!r}.")
+        file = folder / DOCUMENTS[document]
+        if not file.is_file():
+            raise MeetingError(f"{name} has no {document.replace('_', ' ')} yet.")
+        return file.read_text(encoding="utf-8")
+
+    def add(self, filename: str, body: BinaryIO, length: int, language: str) -> str:
+        """Store an uploaded recording of `length` bytes as a new meeting and queue it for transcription.
+        Returns the meeting name: the file's name without its suffix, with -2, -3... when that name is taken."""
+        if language not in LANGUAGES:
+            raise MeetingError(f"Unknown language {language!r}. Use one of: {', '.join(LANGUAGES)}.")
+        if length <= 0:
+            raise MeetingError("The recording is empty.")
+        stem, suffix = _name_parts(filename)
+
+        # Stream into a hidden file first, so a meeting never appears without its whole recording,
+        # and remove it on any failure (a dropped connection, a timeout) so nothing is left behind.
+        handle, upload = tempfile.mkstemp(dir=self._root, prefix=".upload-")
+        folder = None
+        try:
+            with open(handle, "wb") as file:
+                remaining = length
+                while remaining and (chunk := body.read(min(remaining, 1 << 20))):
+                    file.write(chunk)
+                    remaining -= len(chunk)
+            if remaining:
+                raise MeetingError("The upload was cut off. Try again.")
+            name = stem
+            for number in range(2, 10_000):
+                try:
+                    (self._root / name).mkdir()
+                    folder = self._root / name
+                    break
+                except FileExistsError:
+                    name = f"{stem}-{number}"
+            # The stored file's stem is the folder name, so transcribe_recording uses it in place instead of copying it.
+            recording = self._root / name / f"{name}{suffix}"
+            shutil.move(upload, recording)
+        except BaseException:
+            Path(upload).unlink(missing_ok=True)
+            if folder is not None and not any(folder.iterdir()):
+                folder.rmdir()
+            raise
+        with self._lock:
+            self._jobs[name] = {"status": "queued"}
+        self._queue.put((name, recording, language))
+        return name
+
+    def _folders(self) -> list[Path]:
+        return [path for path in self._root.iterdir() if path.is_dir() and not path.name.startswith(".")]
+
+    def _work(self) -> None:
+        while True:
+            name, recording, language = self._queue.get()
+            with self._lock:
+                self._jobs[name] = {"status": "transcribing"}
+            try:
+                transcribe_recording(recording, self._root, language=language, transcriber=self._transcriber)
+            except Exception as exc:  # noqa: BLE001 - one bad recording must not stop the queue
+                traceback.print_exc()
+                with self._lock:
+                    self._jobs[name] = {"status": "failed", "error": str(exc) or type(exc).__name__}
+            else:
+                with self._lock:
+                    del self._jobs[name]
+
+
+def _name_parts(filename: str) -> tuple[str, str]:
+    """Split an upload's file name into a safe meeting name and a file suffix (.audio when it has none)."""
+    base = PurePosixPath(filename.replace("\\", "/")).name
+    suffix = PurePosixPath(base).suffix
+    if _SUFFIX.fullmatch(suffix):
+        base = base[: -len(suffix)]
+    else:
+        suffix = ".audio"
+    # At most 200 bytes, so the folder and file names stay within the usual 255-byte limit.
+    stem = _CONTROL.sub("_", base).lstrip(". ").encode()[:200].decode(errors="ignore").rstrip()
+    return stem or "recording", suffix

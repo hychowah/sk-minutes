@@ -1,15 +1,17 @@
 # Agent Rules
 
-Minutes is a small command line tool: `minutes transcribe <recording>` writes transcripts into `~/meetings/<name>/`. Read [README.md](README.md) for usage and [KNOWLEDGE.md](KNOWLEDGE.md) for non-obvious constraints before changing code.
+Minutes is a small command line tool: `minutes transcribe <recording>` writes transcripts into `~/meetings/<name>/`, and `minutes serve` puts the same pipeline behind a web page for other devices and Relay. Read [README.md](README.md) for usage and [KNOWLEDGE.md](KNOWLEDGE.md) for non-obvious constraints before changing code.
 
 ## Layout
 
 - `src/minutes/cli.py`: the command.
+- `src/minutes/meetings.py`: the meetings folder for the web app: lists and reads meetings, stores uploads and transcribes them one at a time.
+- `src/minutes/server.py`: `minutes serve`, the web app and the Relay app protocol (v2), with its security rules. `page.html` and `page.js` are its page.
 - `src/minutes/pipeline.py`: writes the meeting folder and builds the speaker transcript.
 - `src/minutes/audio.py`: decodes any recording to 16 kHz mono samples with ffmpeg.
 - `src/minutes/transcriber.py`: SenseVoice through FunASR.
 - `src/minutes/diarizer.py`: pyannote and the patches it needs.
-- `tests/test_minutes.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`.
+- `tests/test_minutes.py` and `tests/test_app.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`.
 
 ## Checks
 

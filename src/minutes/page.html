@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minutes</title>
+<style>
+  :root {
+    --bg: var(--relay-background, #f7f6f3);
+    --surface: var(--relay-surface, #ffffff);
+    --raised: var(--relay-raised, #efede8);
+    --text: var(--relay-text, #1f2023);
+    --muted: var(--relay-muted, #6b6d72);
+    --accent: var(--relay-accent, #2f6b5a);
+    --on-accent: var(--relay-on-accent, #ffffff);
+    --line: var(--relay-line, #e2dfd8);
+    --tint: var(--relay-tint, #e6efe9);
+    --danger: var(--relay-danger, #b3261e);
+    --font: var(--relay-font, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--relay-background, #161718);
+      --surface: var(--relay-surface, #1e1f21);
+      --raised: var(--relay-raised, #2a2b2e);
+      --text: var(--relay-text, #e8e6e1);
+      --muted: var(--relay-muted, #9a9ca1);
+      --accent: var(--relay-accent, #7cc2a8);
+      --on-accent: var(--relay-on-accent, #10241d);
+      --line: var(--relay-line, #333438);
+      --tint: var(--relay-tint, #22332c);
+      --danger: var(--relay-danger, #f2a69f);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); display: flex; overflow: hidden; }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  [hidden] { display: none !important; }
+
+  #side { width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); min-height: 0; }
+  #upload { padding: 16px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+  #upload h1 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+  #upload .row { display: flex; gap: 8px; }
+  #upload select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+  #file { width: 100%; font-size: 13px; color: var(--muted); }
+  .primary { padding: 6px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .primary:disabled { opacity: .5; cursor: default; }
+  progress { width: 100%; height: 6px; accent-color: var(--accent); }
+  .error { color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+  .note { color: var(--muted); }
+
+  #list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; }
+  #list button { width: 100%; text-align: left; border: 0; background: none; padding: 8px 16px; display: grid; gap: 2px; }
+  #list button:hover { background: var(--raised); }
+  #list button[aria-current="true"] { background: var(--tint); }
+  #list .name { font-weight: 500; overflow-wrap: anywhere; }
+  #list .meta { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+  .badge { padding: 0 6px; border-radius: 9px; font-size: 11px; line-height: 18px; background: var(--raised); color: var(--muted); }
+  .badge.transcribing, .badge.queued { background: var(--tint); color: var(--accent); }
+  .badge.failed { color: var(--danger); }
+  #empty { padding: 16px; }
+
+  #reader { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  #head { padding: 12px 24px 0; border-bottom: 1px solid var(--line); background: var(--surface); }
+  #title { display: flex; align-items: center; gap: 8px; }
+  #title h2 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+  #back { display: none; border: 0; background: none; color: var(--accent); padding: 4px 8px 4px 0; font-size: 20px; line-height: 1; }
+  #tabs { display: flex; gap: 4px; margin-top: 8px; }
+  #tabs button { border: 0; background: none; padding: 6px 10px; border-bottom: 2px solid transparent; color: var(--muted); }
+  #tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  #body { flex: 1; overflow-y: auto; padding: 20px 24px 40px; }
+  #text { margin: 0; max-width: 760px; white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.75 var(--font); }
+  #placeholder { margin: auto; color: var(--muted); padding: 24px; text-align: center; }
+
+  @media (max-width: 700px) {
+    #side { width: 100%; border-right: 0; }
+    #reader { width: 100%; }
+    body:not(.reading) #reader, body.reading #side { display: none; }
+    #back { display: block; }
+    #upload, #head { padding-left: 16px; padding-right: 16px; }
+    #list button { padding-left: 16px; padding-right: 16px; }
+    #body { padding: 16px 16px 32px; }
+  }
+</style>
+</head>
+<body>
+  <aside id="side">
+    <section id="upload" aria-label="Upload a recording">
+      <h1>Minutes</h1>
+      <input id="file" type="file" accept="audio/*,video/*">
+      <div class="row">
+        <select id="language" aria-label="Spoken language">
+          <option value="auto">Detect language</option>
+          <option value="zh">Mandarin</option>
+          <option value="yue">Cantonese</option>
+          <option value="en">English</option>
+          <option value="ja">Japanese</option>
+          <option value="ko">Korean</option>
+        </select>
+        <button id="send" class="primary" type="button" disabled>Upload</button>
+      </div>
+      <progress id="progress" max="1" value="0" hidden></progress>
+      <div id="upload-error" class="error" role="alert" hidden></div>
+    </section>
+    <ul id="list" aria-label="Meetings"></ul>
+    <p id="empty" class="note" hidden>No meetings yet. Upload a recording to start.</p>
+  </aside>
+  <main id="reader">
+    <div id="head" hidden>
+      <div id="title"><button id="back" type="button" aria-label="Back to meetings">‹</button><h2 id="name"></h2></div>
+      <div id="tabs" role="tablist"></div>
+    </div>
+    <div id="body">
+      <p id="status" class="note" hidden></p>
+      <pre id="text"></pre>
+    </div>
+    <p id="placeholder">Choose a meeting to read its transcript.</p>
+  </main>
+  <script src="/page.js" defer></script>
+</body>
+</html>
