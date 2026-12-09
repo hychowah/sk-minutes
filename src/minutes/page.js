@@ -4,6 +4,7 @@
 
 const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers', summary: 'Summary' };
 const STATUS = { queued: 'Queued', transcribing: 'Transcribing…', failed: 'Failed', ready: 'Ready', untranscribed: 'No transcript' };
+const RECENT = 6;
 const $ = id => document.getElementById(id);
 
 let meetings = [];
@@ -26,6 +27,32 @@ function context() {
 function manualChange() {
   bridge?.updateContext(context());
 }
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// ---- Views: library, upload, reader ----
+
+function setView(view) {
+  document.body.dataset.view = view;
+  $('to-library').setAttribute('aria-current', String(view === 'library'));
+}
+
+// Leaves the open meeting for the library or the upload view.
+function closeMeeting(view) {
+  open = { name: null, document: null };
+  setView(view);
+  markOpen();
+}
+
+for (const button of document.querySelectorAll('.to-meetings, #to-library'))
+  button.addEventListener('click', () => { closeMeeting('library'); manualChange(); });
+for (const button of [$('to-upload'), $('fab')])
+  button.addEventListener('click', () => { closeMeeting('upload'); manualChange(); });
 
 // ---- Meeting list ----
 
@@ -54,30 +81,38 @@ function formatTime(iso) {
   return isNaN(date) ? iso : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function openMeeting(meeting) {
+  show(meeting.name, defaultDocument(meeting)).catch(() => {}).then(manualChange);
+}
+
 function renderList() {
-  const list = $('list');
-  list.replaceChildren(...meetings.map(meeting => {
-    const button = document.createElement('button');
+  $('list').replaceChildren(...meetings.map(meeting => {
+    const button = element('button', 'row');
     button.type = 'button';
-    button.setAttribute('aria-current', String(meeting.name === open.name));
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = meeting.name;
-    const meta = document.createElement('span');
-    meta.className = 'meta';
-    const badge = document.createElement('span');
-    badge.className = `badge ${meeting.status}`;
-    badge.textContent = STATUS[meeting.status] || meeting.status;
-    const time = document.createElement('span');
-    time.textContent = formatTime(meeting.modified);
-    meta.append(badge, time);
-    button.append(name, meta);
-    button.addEventListener('click', () => show(meeting.name, defaultDocument(meeting)).catch(() => {}).then(manualChange));
-    const item = document.createElement('li');
+    const status = element('span');
+    status.append(element('span', `tag ${meeting.status}`, STATUS[meeting.status] || meeting.status));
+    button.append(element('span', 'name', meeting.name), element('span', 'time', formatTime(meeting.modified)), status);
+    button.addEventListener('click', () => openMeeting(meeting));
+    const item = element('li');
+    item.append(button);
+    return item;
+  }));
+  $('recent').replaceChildren(...meetings.slice(0, RECENT).map(meeting => {
+    const button = element('button', '', meeting.name);
+    button.type = 'button';
+    button.dataset.name = meeting.name;
+    button.addEventListener('click', () => openMeeting(meeting));
+    const item = element('li');
     item.append(button);
     return item;
   }));
   $('empty').hidden = meetings.length > 0;
+  markOpen();
+}
+
+function markOpen() {
+  for (const button of document.querySelectorAll('#recent button'))
+    button.setAttribute('aria-current', String(button.dataset.name === open.name));
 }
 
 function defaultDocument(meeting) {
@@ -91,20 +126,18 @@ async function show(name, doc) {
   const meeting = meetings.find(m => m.name === name);
   open = { name, document: doc };
   const seq = ++readSeq;
-  showReader(true);
+  setView('reader');
+  markOpen();
   $('name').textContent = name;
+  $('meta').textContent = `${formatTime(meeting.modified)} · ${STATUS[meeting.status] || meeting.status}`;
   $('tabs').replaceChildren(...meeting.documents.map(tabDoc => {
-    const tab = document.createElement('button');
+    const tab = element('button', '', LABELS[tabDoc] || tabDoc);
     tab.type = 'button';
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', String(tabDoc === doc));
-    tab.textContent = LABELS[tabDoc] || tabDoc;
     tab.addEventListener('click', () => show(name, tabDoc).catch(() => {}).then(manualChange));
     return tab;
   }));
-  for (const button of $('list').querySelectorAll('button'))
-    button.setAttribute('aria-current', String(button.querySelector('.name').textContent === name));
-  document.body.classList.add('reading');
 
   const status = $('status');
   const note = meeting.status === 'failed' ? `Failed: ${meeting.error || 'unknown error'}`
@@ -116,74 +149,96 @@ async function show(name, doc) {
   status.className = meeting.status === 'failed' ? 'error' : 'note';
 
   const text = $('text');
-  if (!doc) { text.textContent = ''; return; }
-  text.textContent = 'Loading…';
+  if (!doc) { text.replaceChildren(); return; }
+  text.replaceChildren(element('p', 'note', 'Loading…'));
   try {
     const body = await api(`/api/read?name=${encodeURIComponent(name)}&document=${encodeURIComponent(doc)}`);
-    if (seq === readSeq) text.textContent = body.text;
+    if (seq === readSeq) text.replaceChildren(...(doc === 'speaker_transcript' && renderTurns(body.text) || [element('pre', '', body.text)]));
   } catch (error) {
-    if (seq === readSeq) text.textContent = error.message;
+    if (seq === readSeq) text.replaceChildren(element('p', 'error', error.message));
     throw error;
   }
 }
 
-function showReader(visible) {
-  $('head').hidden = !visible;
-  $('body').hidden = !visible;
-  $('placeholder').hidden = visible;
+// The speaker transcript as one block per turn, each speaker in its own colour, or null when the text is not in
+// the "[SPEAKER_00 | 00:00:01 -> 00:00:04]\ntext" form the pipeline writes.
+function renderTurns(text) {
+  const colours = new Map();
+  const turns = [];
+  for (const block of text.trim().split(/\n\n(?=\[)/)) {
+    const match = block.match(/^\[(.+?) \| (\d+:\d\d:\d\d) -> [\d:]+\]\n([\s\S]*)$/);
+    if (!match) return null;
+    const [, speaker, start, words] = match;
+    if (!colours.has(speaker)) colours.set(speaker, `var(--spk-${colours.size % 4 + 1})`);
+    const turn = element('div', 'turn');
+    turn.style.setProperty('--c', colours.get(speaker));
+    turn.append(element('span', 'who', speaker), element('span', 'when', start.replace(/^00:/, '')), element('p', '', words));
+    turns.push(turn);
+  }
+  return turns.length ? turns : null;
 }
-
-$('back').addEventListener('click', () => {
-  document.body.classList.remove('reading');
-});
 
 // ---- Upload ----
 
 const fileInput = $('file');
-const sendButton = $('send');
-fileInput.addEventListener('change', () => { sendButton.disabled = !fileInput.files.length; });
+const drop = $('drop');
+fileInput.addEventListener('change', () => fileInput.files[0] && upload(fileInput.files[0]));
+drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', event => {
+  event.preventDefault();
+  drop.classList.remove('over');
+  const file = event.dataTransfer.files[0];
+  if (file) upload(file);
+});
 
-sendButton.addEventListener('click', () => {
-  const file = fileInput.files[0];
-  if (!file) return;
-  const error = $('upload-error');
+function formatSize(bytes) {
+  return bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+}
+
+function upload(file) {
+  const stage = $('queue-stage');
   const progress = $('progress');
-  error.hidden = true;
-  progress.hidden = false;
-  progress.value = 0;
-  sendButton.disabled = true;
+  $('queue').hidden = false;
+  $('queue-name').textContent = file.name;
+  $('queue-size').textContent = formatSize(file.size);
+  progress.style.width = '0';
+  stage.className = 'note';
+  stage.textContent = 'Uploading…';
+  drop.classList.add('busy');
   fileInput.disabled = true;
 
   const request = new XMLHttpRequest();
-  const language = $('language').value;
+  const language = document.querySelector('input[name="language"]:checked').value;
   request.open('POST', `/api/meetings?filename=${encodeURIComponent(file.name)}&language=${encodeURIComponent(language)}`);
   request.setRequestHeader('X-Minutes', '1');
   request.upload.addEventListener('progress', event => {
-    if (event.lengthComputable) progress.value = event.loaded / event.total;
+    if (!event.lengthComputable) return;
+    progress.style.width = `${(100 * event.loaded / event.total).toFixed(1)}%`;
+    stage.textContent = `Uploading ${Math.floor(100 * event.loaded / event.total)}%`;
   });
-  const finish = async message => {
-    progress.hidden = true;
+  const finish = message => {
+    drop.classList.remove('busy');
     fileInput.disabled = false;
-    if (message) {
-      error.textContent = message;
-      error.hidden = false;
-      sendButton.disabled = !fileInput.files.length;
-      return;
-    }
     fileInput.value = '';
-    sendButton.disabled = true;
+    if (message) {
+      stage.className = 'error';
+      stage.textContent = message;
+    } else {
+      $('queue').hidden = true;
+    }
   };
   request.addEventListener('load', async () => {
     let body = {};
     try { body = JSON.parse(request.responseText); } catch {}
     if (request.status !== 202) return finish(body.error || `Upload failed (${request.status}).`);
-    await finish();
+    finish();
     await refresh();
     if (meetings.some(m => m.name === body.name)) await show(body.name, null).then(manualChange);
   });
   request.addEventListener('error', () => finish('Upload failed. Check the connection and try again.'));
   request.send(file);
-});
+}
 
 // ---- Relay ----
 
@@ -196,9 +251,7 @@ async function present(intent, { signal }) {
   renderList();
   schedulePoll();
   if (!name) {
-    open = { name: null, document: null };
-    showReader(false);
-    document.body.classList.remove('reading');
+    closeMeeting('library');
     return context();
   }
   const meeting = meetings.find(m => m.name === name);
@@ -224,7 +277,7 @@ function connectRelay() {
   document.head.append(script);
 }
 
-showReader(false);
+closeMeeting('library');
 connectRelay();
 refresh().catch(error => {
   $('empty').hidden = false;
