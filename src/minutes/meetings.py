@@ -20,6 +20,7 @@ from minutes.transcriber import LANGUAGES
 DOCUMENTS = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_WRITTEN_SUFFIXES = {".txt", ".json", ".md"}
 
 
 class MeetingError(Exception):
@@ -33,7 +34,10 @@ class Meetings:
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
     in the README.
-    Names passed to read() come from untrusted requests: they are looked up among the folders, never joined into a path.
+    Names passed to read() and recording() come from untrusted requests: _folder() looks them up among the folders,
+    never joining them into a path.
+    A meeting's recording is the file named <meeting name><suffix> in its folder, as add() and transcribe_recording
+    store it.
 
     A meeting's status is queued, transcribing or failed while this process holds a job for it, otherwise ready when
     it has a transcript and untranscribed when it has none (an upload lost to a restart, or a folder made by hand)."""
@@ -76,10 +80,7 @@ class Meetings:
     def read(self, name: str, document: str) -> str:
         if document not in DOCUMENTS:
             raise MeetingError(f"Unknown document {document!r}. Use one of: {', '.join(DOCUMENTS)}.")
-        folder = next((folder for folder in self._folders() if folder.name == name), None)
-        if folder is None:
-            raise MeetingError(f"No meeting named {name!r}.")
-        file = folder / DOCUMENTS[document]
+        file = self._folder(name) / DOCUMENTS[document]
         if not file.is_file():
             raise MeetingError(f"{name} has no {document.replace('_', ' ')} yet.")
         return file.read_text(encoding="utf-8")
@@ -125,6 +126,21 @@ class Meetings:
             self._jobs[name] = {"status": "queued"}
         self._queue.put((name, recording, language))
         return name
+
+    def recording(self, name: str) -> Path:
+        """The meeting's recording. Files Minutes writes (.txt, .json, .md) never count, so a meeting named
+        'transcript' still finds transcript.m4a."""
+        folder = self._folder(name)
+        for file in sorted(folder.iterdir()):
+            if file.stem == folder.name and file.suffix not in _WRITTEN_SUFFIXES and file.is_file():
+                return file
+        raise MeetingError(f"{name} has no recording.")
+
+    def _folder(self, name: str) -> Path:
+        folder = next((folder for folder in self._folders() if folder.name == name), None)
+        if folder is None:
+            raise MeetingError(f"No meeting named {name!r}.")
+        return folder
 
     def _folders(self) -> list[Path]:
         return [path for path in self._root.iterdir() if path.is_dir() and not path.name.startswith(".")]

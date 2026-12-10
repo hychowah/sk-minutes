@@ -1,12 +1,13 @@
 """The Minutes web app: the page, its API, and the Relay app protocol (v2) over the same meetings folder.
 
-There is no login: anyone who reaches the port can upload recordings and read transcripts, so serve it only on
+There is no login: anyone who reaches the port can upload recordings, play them and read transcripts, so serve it only on
 loopback and a private network. Against other web pages the server
 - answers only requests addressed to an IP address or localhost, which blocks DNS rebinding;
 - takes uploads only from its own page: they must carry X-Minutes: 1, a header other sites cannot send without a
   CORS preflight this server never grants, and any Origin must be this server's own;
 - takes /_relay/call only without an Origin header and as JSON, as Relay's service sends it;
-- lets only the configured Relay origins frame the page."""
+- lets only the configured Relay origins frame the page;
+- lets only its own pages load recordings (Cross-Origin-Resource-Policy), so other sites cannot play them."""
 
 from __future__ import annotations
 
@@ -22,6 +23,17 @@ from minutes.meetings import DOCUMENTS, MeetingError, Meetings
 MAX_CALL_BYTES = 64 * 1024
 _IP_HOST = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)(:\d+)?$", re.IGNORECASE)
 _PAGE_DIR = Path(__file__).parent
+_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+# A fixed table rather than mimetypes, whose answer depends on the machine (Python 3.11 alone does not know .m4a).
+_MEDIA_TYPES = {
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".webm": "audio/webm",
+    ".mp4": "video/mp4",
+}
 
 MANIFEST = {
     "version": 2,
@@ -116,6 +128,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._page("page.js", "text/javascript")
         elif path == "/api/meetings":
             self._json(200, {"meetings": self.meetings.list()})
+        elif path == "/api/recording":
+            self._file(self.meetings.recording(query.get("name", "")))
         elif path == "/api/read":
             self._json(200, {"text": self.meetings.read(query.get("name", ""), query.get("document", ""))})
         elif path == "/_relay/manifest":
@@ -183,13 +197,51 @@ class _Handler(BaseHTTPRequestHandler):
     def _ndjson(self, event: dict) -> None:
         self._send(200, (json.dumps(event, ensure_ascii=False) + "\n").encode(), "application/x-ndjson")
 
+    def _file(self, path: Path) -> None:
+        """Send a recording, or the single byte range the browser asks for so it can seek."""
+        size = path.stat().st_size
+        span = _byte_range(self.headers.get("Range"), size)
+        headers = {"Accept-Ranges": "bytes", "Cross-Origin-Resource-Policy": "same-origin"}
+        if span and span[0] >= size:
+            return self._head(416, "text/plain", 0, {**headers, "Content-Range": f"bytes */{size}"})
+        first, last = span or (0, size - 1)
+        if span:
+            headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+        content_type = _MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        self._head(206 if span else 200, content_type, last - first + 1, headers)
+        with path.open("rb") as file:
+            file.seek(first)
+            remaining = last - first + 1
+            while remaining and (chunk := file.read(min(remaining, 1 << 20))):
+                try:
+                    self.wfile.write(chunk)
+                except OSError:
+                    return  # The browser drops the connection on every seek.
+                remaining -= len(chunk)
+
     def _send(self, status: int, body: bytes, content_type: str, csp: str | None = None) -> None:
+        self._head(status, content_type, len(body), {"Content-Security-Policy": csp} if csp else {})
+        self.wfile.write(body)
+
+    def _head(self, status: int, content_type: str, length: int, headers: dict[str, str]) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if csp:
-            self.send_header("Content-Security-Policy", csp)
+        for key, value in headers.items():
+            self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+
+
+def _byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """The first and last byte of a single-range Range header, or None for the whole file (no header, a malformed
+    one or several ranges). A start at or past the end comes back as is, for the caller to answer 416."""
+    match = _RANGE.fullmatch(header.strip()) if header else None
+    if not match or match.groups() == ("", ""):
+        return None
+    first, last = match.groups()
+    if not first:  # bytes=-N: the last N bytes
+        return (max(0, size - int(last)), size - 1) if int(last) else None
+    first, last = int(first), min(int(last), size - 1) if last else size - 1
+    return (first, last) if first <= last or first >= size else None

@@ -1,4 +1,4 @@
-// The Minutes page: upload recordings, list meetings, read their documents. Inside Relay it also
+// The Minutes page: upload recordings, list meetings, read their documents and play their recordings. Inside Relay it also
 // reports which meeting is open and opens the one the agent presents.
 'use strict';
 
@@ -8,7 +8,9 @@ const RECENT = 6;
 const $ = id => document.getElementById(id);
 
 let meetings = [];
-let open = { name: null, document: null };
+// The open meeting. turns is a promise of its parsed speaker transcript (null without one), loaded once per meeting
+// and documents list (loaded holds that key) and shared by the Speakers view and the player's seek bar.
+let open = { name: null, document: null, turns: Promise.resolve(null), loaded: null };
 let bridge = null;
 let pollTimer = null;
 let readSeq = 0;
@@ -44,7 +46,8 @@ function setView(view) {
 
 // Leaves the open meeting for the library or the upload view.
 function closeMeeting(view) {
-  open = { name: null, document: null };
+  open = { name: null, document: null, turns: Promise.resolve(null), loaded: null };
+  playerOpen(null);
   setView(view);
   markOpen();
 }
@@ -124,8 +127,18 @@ function defaultDocument(meeting) {
 // Opens a meeting and one of its documents (or none when it has no documents yet) and resolves once rendered.
 async function show(name, doc) {
   const meeting = meetings.find(m => m.name === name);
-  open = { name, document: doc };
+  open.name = name;
+  open.document = doc;
   const seq = ++readSeq;
+  const key = `${name}\n${meeting.documents.join()}`;
+  if (open.loaded !== key) {
+    open.loaded = key;
+    playerOpen(name);
+    open.turns = meeting.documents.includes('speaker_transcript')
+      ? api(readPath(name, 'speaker_transcript')).then(body => parseTurns(body.text), () => null)
+      : Promise.resolve(null);
+    open.turns.then(turns => { if (open.loaded === key) playerTimeline(turns); });
+  }
   setView('reader');
   markOpen();
   $('name').textContent = name;
@@ -152,31 +165,175 @@ async function show(name, doc) {
   if (!doc) { text.replaceChildren(); return; }
   text.replaceChildren(element('p', 'note', 'Loading…'));
   try {
-    const body = await api(`/api/read?name=${encodeURIComponent(name)}&document=${encodeURIComponent(doc)}`);
-    if (seq === readSeq) text.replaceChildren(...(doc === 'speaker_transcript' && renderTurns(body.text) || [element('pre', '', body.text)]));
+    const turns = doc === 'speaker_transcript' && await open.turns;
+    if (seq !== readSeq) return;
+    if (turns) {
+      text.replaceChildren(...renderTurns(turns));
+      follow(audio.currentTime);
+      return;
+    }
+    const body = await api(readPath(name, doc));
+    if (seq === readSeq) text.replaceChildren(element('pre', '', body.text));
   } catch (error) {
     if (seq === readSeq) text.replaceChildren(element('p', 'error', error.message));
     throw error;
   }
 }
 
-// The speaker transcript as one block per turn, each speaker in its own colour, or null when the text is not in
-// the "[SPEAKER_00 | 00:00:01 -> 00:00:04]\ntext" form the pipeline writes.
-function renderTurns(text) {
+function readPath(name, doc) {
+  return `/api/read?name=${encodeURIComponent(name)}&document=${encodeURIComponent(doc)}`;
+}
+
+// The speaker transcript as [{speaker, start, end, text, colour}] with times in seconds and a colour per speaker in
+// order of appearance, or null when the text is not in the "[SPEAKER_00 | 00:00:01 -> 00:00:04]\ntext" form the
+// pipeline writes.
+function parseTurns(text) {
   const colours = new Map();
+  const seconds = clock => clock.split(':').reduce((total, part) => total * 60 + Number(part), 0);
   const turns = [];
   for (const block of text.trim().split(/\n\n(?=\[)/)) {
-    const match = block.match(/^\[(.+?) \| (\d+:\d\d:\d\d) -> [\d:]+\]\n([\s\S]*)$/);
+    const match = block.match(/^\[(.+?) \| (\d+:\d\d:\d\d) -> (\d+:\d\d:\d\d)\]\n([\s\S]*)$/);
     if (!match) return null;
-    const [, speaker, start, words] = match;
+    const [, speaker, start, end, words] = match;
     if (!colours.has(speaker)) colours.set(speaker, `var(--spk-${colours.size % 4 + 1})`);
-    const turn = element('div', 'turn');
-    turn.style.setProperty('--c', colours.get(speaker));
-    turn.append(element('span', 'who', speaker), element('span', 'when', start.replace(/^00:/, '')), element('p', '', words));
-    turns.push(turn);
+    turns.push({ speaker, start: seconds(start), end: seconds(end), text: words, colour: colours.get(speaker) });
   }
   return turns.length ? turns : null;
 }
+
+// One block per turn; its time plays the recording from there.
+function renderTurns(turns) {
+  return turns.map(({ speaker, start, end, text, colour }) => {
+    const turn = element('div', 'turn');
+    turn.dataset.start = start;
+    turn.dataset.end = end;
+    turn.style.setProperty('--c', colour);
+    const when = element('button', 'when', formatClock(start));
+    when.type = 'button';
+    when.setAttribute('aria-label', `Play from ${formatClock(start)}`);
+    when.addEventListener('click', () => playFrom(start));
+    turn.append(element('span', 'who', speaker), when, element('p', '', text));
+    return turn;
+  });
+}
+
+function formatClock(seconds) {
+  const whole = Math.floor(seconds);
+  const [h, m, s] = [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60];
+  const pad = n => String(n).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+let playingTurn = null;
+let lastPlayedTurn = null;
+
+// Marks the turn under the playhead: the latest started turn still running (turns of different speakers overlap).
+// The written end times are cut to the second, so a turn runs until a second past its end. During playback the view
+// moves to the next turn only while the last one played was in view, so it never pulls the reader back after they
+// scroll away, and a silence between turns does not stop it following.
+function follow(seconds) {
+  let current = null;
+  for (const turn of $('text').querySelectorAll('.turn')) {
+    if (Number(turn.dataset.start) > seconds) break;
+    if (seconds < Number(turn.dataset.end) + 1) current = turn;
+  }
+  if (current === playingTurn) return;
+  const followed = lastPlayedTurn?.isConnected && inView(lastPlayedTurn);
+  playingTurn?.classList.remove('playing');
+  current?.classList.add('playing');
+  if (current && followed && !audio.paused) current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  playingTurn = current;
+  if (current) lastPlayedTurn = current;
+}
+
+function inView(node) {
+  const box = $('reader-scroll').getBoundingClientRect();
+  const rect = node.getBoundingClientRect();
+  return rect.bottom > box.top && rect.top < box.bottom;
+}
+
+// ---- Player: the only code that touches <audio> ----
+
+const audio = $('audio');
+const RATES = [1, 1.25, 1.5, 2];
+const PLAY_ICON = 'M7 4l13 8-13 8z';
+const PAUSE_ICON = 'M6 4h4v16H6zM14 4h4v16h-4z';
+let playerName = null;
+let timeline = null;
+
+// Points the player at a meeting's recording; the same meeting keeps playing, null stops and unloads.
+function playerOpen(name) {
+  if (name === playerName) return;
+  playerName = name;
+  timeline = null;
+  $('reader').dataset.audio = 'ready';
+  audio.pause();
+  if (name) {
+    audio.src = `/api/recording?name=${encodeURIComponent(name)}`;
+  } else {
+    audio.removeAttribute('src');
+    audio.load();
+  }
+  paintTimeline();
+  update();
+}
+
+// Paints the seek bar: one segment per speaker turn in its speaker's colour, or one plain segment without turns.
+function playerTimeline(turns) {
+  timeline = turns;
+  paintTimeline();
+}
+
+function playFrom(seconds) {
+  audio.currentTime = seconds;
+  audio.play().catch(() => {});
+}
+
+function paintTimeline() {
+  const duration = audio.duration;
+  const spans = timeline && isFinite(duration) && duration > 0
+    ? timeline.map(turn => [turn.start / duration, (Math.max(turn.end, turn.start + 1) - turn.start) / duration, turn.colour])
+    : [[0, 1, 'var(--muted)']];
+  for (const track of document.querySelectorAll('#seek .track'))
+    track.replaceChildren(...spans.map(([left, width, colour]) => {
+      const span = element('span');
+      span.style.left = `${100 * left}%`;
+      span.style.width = `${100 * width}%`;
+      span.style.background = colour;
+      return span;
+    }));
+}
+
+function update() {
+  const duration = isFinite(audio.duration) ? audio.duration : 0;
+  const position = audio.currentTime;
+  $('clock').textContent = `${formatClock(position)} / ${duration ? formatClock(duration) : '--:--'}`;
+  $('seek').style.setProperty('--p', `${duration ? 100 * position / duration : 0}%`);
+  $('seek-input').max = duration;
+  $('seek-input').value = position;
+  follow(position);
+}
+
+function showPlaying() {
+  $('play-icon').setAttribute('d', audio.paused ? PLAY_ICON : PAUSE_ICON);
+  $('play').setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+}
+
+audio.addEventListener('timeupdate', update);
+audio.addEventListener('seeked', update);
+audio.addEventListener('durationchange', () => { paintTimeline(); update(); });
+audio.addEventListener('play', showPlaying);
+audio.addEventListener('pause', showPlaying);
+audio.addEventListener('error', () => { if (playerName) $('reader').dataset.audio = 'none'; });
+$('play').addEventListener('click', () => audio.paused ? audio.play().catch(() => {}) : audio.pause());
+$('back15').addEventListener('click', () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
+$('forward15').addEventListener('click', () => { audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 15); });
+$('seek-input').addEventListener('input', event => { audio.currentTime = Number(event.target.value); });
+$('rate').addEventListener('click', () => {
+  const rate = RATES[(RATES.indexOf(audio.playbackRate) + 1) % RATES.length];
+  audio.playbackRate = audio.defaultPlaybackRate = rate;
+  $('rate').textContent = `${rate}×`;
+});
 
 // ---- Upload ----
 

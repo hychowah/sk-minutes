@@ -103,6 +103,19 @@ def test_read_refuses_unknown_names_and_documents(tmp_path):
             meetings.read(name, document)
 
 
+def test_recording_is_the_file_named_after_its_meeting(tmp_path):
+    meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
+    (tmp_path / "transcript").mkdir()
+    for file in ["transcript.txt", "transcript.json", "summary.md", "transcript.m4a"]:
+        (tmp_path / "transcript" / file).write_text("x", encoding="utf-8")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "transcript.txt").write_text("x", encoding="utf-8")
+
+    assert meetings.recording("transcript") == tmp_path / "transcript" / "transcript.m4a"
+    with pytest.raises(MeetingError, match="no recording"):
+        meetings.recording("empty")
+
+
 def test_failed_transcription_and_cut_off_upload(tmp_path, audio):
     meetings = Meetings(tmp_path, BrokenTranscriber(), FakeDiarizer())
 
@@ -187,6 +200,18 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     assert call("meetings.delete", {})["type"] == "error"
     status, _, body = request(server + "/api/read?name=team%20sync&document=transcript")
     assert json.loads(body) == {"text": "said in zh"}
+
+    recording = server + "/api/recording?name=team%20sync"
+    status, headers, body = request(recording)
+    assert (status, body, headers["Content-Type"]) == (200, audio, "audio/mpeg")
+    assert headers["Accept-Ranges"] == "bytes" and headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    status, headers, body = request(recording, headers={"Range": "bytes=10-19"})
+    assert (status, body, headers["Content-Range"]) == (206, audio[10:20], f"bytes 10-19/{len(audio)}")
+    assert request(recording, headers={"Range": "bytes=-5"})[2] == audio[-5:]
+    assert request(recording, headers={"Range": "bytes=10-"})[:3:2] == (206, audio[10:])
+    assert request(recording, headers={"Range": "bytes=0-1,5-6"})[:3:2] == (200, audio)
+    assert request(recording, headers={"Range": f"bytes={len(audio)}-"})[0] == 416
+    assert request(server + "/api/recording?name=nope")[0] == 400
 
 
 def test_cli_serve_uses_meetings_dir_and_relay_origins(monkeypatch, tmp_path):

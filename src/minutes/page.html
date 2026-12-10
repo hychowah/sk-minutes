@@ -134,9 +134,33 @@
   #status { margin: 0 0 16px; }
   #text { max-width: 760px; }
   #text pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.75 var(--font); }
-  .turn { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 16px; padding: 10px 0; }
+  .turn { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 16px; padding: 10px 8px; margin: 0 -8px; }
+  .turn.playing { background: var(--tint); }
   .turn .who, .turn p { grid-column: 2; }
-  .turn .when { grid-column: 1; grid-row: 1 / span 2; padding-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .turn .when { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .turn .when:hover { color: var(--accent-text); text-decoration: underline; }
+  .turn.playing .when { color: var(--accent-text); }
+  #reader[data-audio="none"] .turn .when { pointer-events: none; color: var(--muted); }
+
+  /* Player */
+  #player { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+  #reader[data-audio="none"] #player, #reader:not([data-audio="none"]) #no-audio { display: none; }
+  #no-audio { margin: 12px 0 0; font-size: 13px; }
+  #play { width: 40px; height: 40px; padding: 0; justify-content: center; flex: none; }
+  #play svg { width: 16px; height: 16px; fill: currentColor; }
+  .skip { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
+  .skip:hover { color: var(--text); }
+  .skip .icon { width: 18px; height: 18px; stroke-width: 2; }
+  #seek { position: relative; flex: 1; min-width: 120px; height: 32px; margin: 0 8px; }
+  #seek .track { position: absolute; inset: 8px 0; }
+  #seek .track span { position: absolute; top: 0; bottom: 0; }
+  #seek .track:not(.played) { opacity: .3; }
+  #seek .played { clip-path: inset(0 calc(100% - var(--p, 0%)) 0 0); }
+  #seek-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  #seek:has(#seek-input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #clock { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #rate { width: 48px; height: 32px; text-align: right; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; flex: none; }
+  #rate:hover { color: var(--accent-text); }
   .turn .who { font-size: 13px; font-weight: 700; color: var(--c); margin-bottom: 3px; }
   .turn p { margin: 0; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -165,7 +189,10 @@
     #reader .scroll { padding: 0 0 40px; }
     #status { margin: 16px 20px 0; }
     #text pre { padding: 16px 20px; }
-    .turn { display: block; padding: 12px 16px; border-top: 1px solid var(--line-soft); border-left: 3px solid var(--c); }
+    .turn { display: block; margin: 0; padding: 12px 16px; border-top: 1px solid var(--line-soft); border-left: 3px solid var(--c); }
+    #player { flex-wrap: wrap; gap: 4px 8px; }
+    #seek { order: 1; flex-basis: 100%; margin: 0; }
+    #clock { margin-left: auto; }
     .turn:first-child { border-top: 0; }
     .turn .when { display: inline; margin-left: 8px; }
     .turn .who { display: inline; font-size: 12px; font-weight: 800; }
@@ -237,9 +264,23 @@
         <button id="back" class="link to-meetings" type="button">← Meetings</button>
         <h2 id="name"></h2>
         <div id="meta"></div>
+        <div id="player">
+          <button id="play" class="primary" type="button" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-icon" d="M7 4l13 8-13 8z"/></svg></button>
+          <button id="back15" class="skip" type="button" aria-label="Back 15 seconds" title="Back 15 s"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+          <button id="forward15" class="skip" type="button" aria-label="Forward 15 seconds" title="Forward 15 s"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+          <div id="seek">
+            <div class="track"></div>
+            <div class="track played"></div>
+            <input id="seek-input" type="range" min="0" max="0" step="any" value="0" aria-label="Position">
+          </div>
+          <span id="clock">0:00 / --:--</span>
+          <button id="rate" type="button" aria-label="Playback speed">1×</button>
+        </div>
+        <p id="no-audio" class="note">No playable recording</p>
+        <audio id="audio" preload="metadata"></audio>
         <div id="tabs" role="tablist"></div>
       </header>
-      <div class="scroll">
+      <div id="reader-scroll" class="scroll">
         <p id="status" class="note" hidden></p>
         <div id="text"></div>
       </div>
