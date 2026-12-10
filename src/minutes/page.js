@@ -1,5 +1,5 @@
-// The Minutes page: upload recordings, list meetings, read their documents and play their recordings. Inside Relay it also
-// reports which meeting is open and opens the one the agent presents.
+// The Minutes page: upload recordings, list meetings, read their documents (find in, copy from and download them) and
+// play their recordings. Inside Relay it also reports which meeting is open and opens the one the agent presents.
 'use strict';
 
 const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers', summary: 'Summary' };
@@ -9,8 +9,10 @@ const $ = id => document.getElementById(id);
 
 let meetings = [];
 // The open meeting. turns is a promise of its parsed speaker transcript (null without one), loaded once per meeting
-// and documents list (loaded holds that key) and shared by the Speakers view and the player's seek bar.
-let open = { name: null, document: null, turns: Promise.resolve(null), loaded: null };
+// and documents list (loaded holds that key) and shared by the Speakers view and the player's seek bar. only is the
+// speaker the Speakers view is filtered to, or null.
+const closed = () => ({ name: null, document: null, turns: Promise.resolve(null), loaded: null, only: null });
+let open = closed();
 let bridge = null;
 let pollTimer = null;
 let readSeq = 0;
@@ -46,7 +48,7 @@ function setView(view) {
 
 // Leaves the open meeting for the library or the upload view.
 function closeMeeting(view) {
-  open = { name: null, document: null, turns: Promise.resolve(null), loaded: null };
+  open = closed();
   playerOpen(null);
   setView(view);
   markOpen();
@@ -133,6 +135,7 @@ async function show(name, doc) {
   const key = `${name}\n${meeting.documents.join()}`;
   if (open.loaded !== key) {
     open.loaded = key;
+    open.only = null;
     playerOpen(name);
     open.turns = meeting.documents.includes('speaker_transcript')
       ? api(readPath(name, 'speaker_transcript')).then(body => parseTurns(body.text), () => null)
@@ -162,6 +165,8 @@ async function show(name, doc) {
   status.className = meeting.status === 'failed' ? 'error' : 'note';
 
   const text = $('text');
+  $('tools').hidden = !doc;
+  $('download').open = false;
   if (!doc) { text.replaceChildren(); return; }
   text.replaceChildren(element('p', 'note', 'Loading…'));
   try {
@@ -169,11 +174,14 @@ async function show(name, doc) {
     if (seq !== readSeq) return;
     if (turns) {
       text.replaceChildren(...renderTurns(turns));
+      applyFilter();
       follow(audio.currentTime);
       return;
     }
     const body = await api(readPath(name, doc));
-    if (seq === readSeq) text.replaceChildren(element('pre', '', body.text));
+    if (seq !== readSeq) return;
+    text.replaceChildren(element('pre', '', body.text));
+    applyFilter();
   } catch (error) {
     if (seq === readSeq) text.replaceChildren(element('p', 'error', error.message));
     throw error;
@@ -201,18 +209,30 @@ function parseTurns(text) {
   return turns.length ? turns : null;
 }
 
-// One block per turn; its time plays the recording from there.
+// One block per turn. Its time plays the recording from there, its speaker shows only that speaker's turns, and its
+// copy button copies the turn.
 function renderTurns(turns) {
   return turns.map(({ speaker, start, end, text, colour }) => {
     const turn = element('div', 'turn');
     turn.dataset.start = start;
     turn.dataset.end = end;
+    turn.dataset.speaker = speaker;
     turn.style.setProperty('--c', colour);
+    const who = element('button', 'who', speaker);
+    who.type = 'button';
+    who.title = 'Show only this speaker';
+    who.addEventListener('click', () => filterSpeaker(open.only === speaker ? null : speaker));
     const when = element('button', 'when', formatClock(start));
     when.type = 'button';
     when.setAttribute('aria-label', `Play from ${formatClock(start)}`);
     when.addEventListener('click', () => playFrom(start));
-    turn.append(element('span', 'who', speaker), when, element('p', '', text));
+    const copy = element('button', 'copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', 'Copy');
+    copy.title = 'Copy';
+    copy.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="13" height="13" x="9" y="9"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
+    copy.addEventListener('click', () => copyText(`${speaker} ${formatClock(start)}\n${text}`));
+    turn.append(who, when, element('p', '', text), copy);
     return turn;
   });
 }
@@ -251,6 +271,119 @@ function inView(node) {
   const rect = node.getBoundingClientRect();
   return rect.bottom > box.top && rect.top < box.bottom;
 }
+
+// ---- Tools: find, speaker filter, copy, download ----
+
+const findInput = $('find-input');
+let matches = [];
+let matchIndex = -1;
+
+// Shows only one speaker's turns in the Speakers view, or all of them with null.
+function filterSpeaker(speaker) {
+  open.only = speaker;
+  applyFilter();
+}
+
+// Applies open.only to the shown document and finds again in what is left.
+function applyFilter() {
+  const turns = $('text').querySelectorAll('.turn');
+  for (const turn of turns) turn.hidden = open.only !== null && turn.dataset.speaker !== open.only;
+  $('only').hidden = open.only === null || !turns.length;
+  $('only').textContent = `Only ${open.only}`;
+  find(false);
+}
+
+// Marks every match of the find box in the shown document (case-insensitive, skipping hidden turns and the time and
+// speaker buttons) and, with jump, scrolls to the first one. Matches are CSS highlights, so the document is untouched.
+function find(jump) {
+  const query = findInput.value.toLowerCase();
+  matches = [];
+  if (query) {
+    const walker = document.createTreeWalker($('text'), NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode());) {
+      if (node.parentElement.closest('[hidden], button')) continue;
+      const value = node.nodeValue.toLowerCase();
+      for (let at = value.indexOf(query); at >= 0; at = value.indexOf(query, at + query.length)) {
+        const range = new Range();
+        range.setStart(node, at);
+        range.setEnd(node, at + query.length);
+        matches.push(range);
+      }
+    }
+  }
+  CSS.highlights?.set('find', new Highlight(...matches));
+  showMatch(matches.length ? 0 : -1, jump);
+}
+
+function showMatch(index, jump) {
+  matchIndex = index;
+  const match = matches[index];
+  CSS.highlights?.set('find-current', new Highlight(...(match ? [match] : [])));
+  $('find-count').textContent = !findInput.value ? '' : match ? `${index + 1} of ${matches.length}` : 'No matches';
+  if (match && jump) {
+    const box = $('reader-scroll').getBoundingClientRect();
+    const rect = match.getBoundingClientRect();
+    $('reader-scroll').scrollBy({ top: rect.top - box.top - box.height / 3, behavior: 'smooth' });
+  }
+}
+
+findInput.addEventListener('input', () => find(true));
+findInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !matches.length) return;
+  event.preventDefault();
+  showMatch((matchIndex + (event.shiftKey ? -1 : 1) + matches.length) % matches.length, true);
+});
+$('only').addEventListener('click', () => filterSpeaker(null));
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Over plain http from another device, or in a frame without clipboard permission, there is no clipboard API.
+    const area = element('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    if (!copied) return toast('Could not copy.');
+  }
+  toast('Copied');
+}
+
+let toastTimer = null;
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2000);
+}
+
+// Saves the shown document as text or Markdown. Markdown of the speaker transcript puts each speaker and time in bold
+// above the turn; other documents are saved as they are.
+async function download(format) {
+  const { name, document: doc } = open;
+  const turns = format === 'md' && doc === 'speaker_transcript' && await open.turns;
+  const text = turns
+    ? turns.map(turn => `**${turn.speaker}** · ${formatClock(turn.start)}\n\n${turn.text}\n`).join('\n')
+    : (await api(readPath(name, doc))).text;
+  const link = element('a');
+  link.href = URL.createObjectURL(new Blob([text], { type: format === 'md' ? 'text/markdown' : 'text/plain' }));
+  link.download = `${name} - ${LABELS[doc] || doc}.${format}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href));
+}
+
+for (const button of document.querySelectorAll('#download button'))
+  button.addEventListener('click', () => {
+    $('download').open = false;
+    download(button.dataset.format).catch(error => toast(error.message));
+  });
+document.addEventListener('click', event => {
+  if (!$('download').contains(event.target)) $('download').open = false;
+});
 
 // ---- Player: the only code that touches <audio> ----
 

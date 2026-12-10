@@ -59,7 +59,8 @@ Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...), not named. Tested on Wind
 
 - upload a recording from any device that reaches it, pick its language, and watch it get transcribed on this computer, with speaker labels (this needs the Hugging Face login above; without it the upload shows as failed, but its transcript is still there);
 - browse your meetings and read each one's transcript, speaker transcript and `summary.md`;
-- play a meeting's recording. In the speaker transcript, click a time to play from there; the line being played is highlighted.
+- play a meeting's recording. In the speaker transcript, click a time to play from there; the line being played is highlighted;
+- find words in the open document, show one speaker's lines by clicking their name, copy a line, and download the document as text or Markdown.
 
 An upload becomes a meeting named after the file. If that name is taken, it gets `-2`, `-3` and so on, so nothing is overwritten. Uploads are transcribed one at a time. A server restart drops uploads still waiting; their meetings show "No transcript" and can be transcribed with `minutes transcribe` as above.
 

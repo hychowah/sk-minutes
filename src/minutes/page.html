@@ -134,13 +134,44 @@
   #status { margin: 0 0 16px; }
   #text { max-width: 760px; }
   #text pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.75 var(--font); }
-  .turn { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 16px; padding: 10px 8px; margin: 0 -8px; }
+  ::highlight(find) { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  ::highlight(find-current) { background: var(--accent); color: var(--on-accent); }
+
+  /* Tools: find, speaker filter, download */
+  #tools { position: sticky; top: -20px; z-index: 1; display: flex; align-items: center; gap: 12px; max-width: 776px; margin: -20px -8px 0; padding: 12px 8px 20px; background: var(--bg); }
+  #find { display: flex; align-items: center; gap: 8px; flex: 0 1 280px; min-width: 0; height: 32px; border-bottom: 1px solid var(--line); }
+  #find:focus-within { border-bottom-color: var(--accent); }
+  #find .icon { width: 14px; height: 14px; stroke: var(--muted); stroke-width: 2; }
+  #find-input { flex: 1; min-width: 0; border: 0; background: none; font-size: 13px; outline: none; }
+  #find-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  #only { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--raised); }
+  #only::after { content: "✕"; color: var(--muted); }
+  #only:hover { background: var(--line-soft); }
+  #download { position: relative; margin-left: auto; }
+  #download summary { display: flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; padding: 5px 12px; font-size: 13px; font-weight: 800; border: 1px solid var(--line); }
+  #download summary .icon { width: 14px; height: 14px; stroke-width: 2.2; }
+  #download summary::-webkit-details-marker { display: none; }
+  #download summary::after { content: " ▾"; }
+  #download summary:hover { background: var(--raised); }
+  #download .menu { position: absolute; right: 0; top: calc(100% + 6px); width: 200px; padding: 6px 0; background: var(--bg); border: 1px solid var(--text); box-shadow: 0 12px 32px color-mix(in srgb, #000 22%, transparent); }
+  #download .menu button { display: flex; justify-content: space-between; width: 100%; padding: 9px 14px; font-size: 14px; }
+  #download .menu button:hover { background: var(--raised); }
+  #toast { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 16px; font-size: 13px; background: var(--text); color: var(--bg); white-space: nowrap; z-index: 2; }
+
+  /* Speaker turns */
+  .turn { position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 0 16px; padding: 10px 8px; margin: 0 -8px; }
   .turn.playing { background: var(--tint); }
   .turn .who, .turn p { grid-column: 2; }
   .turn .when { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .turn .when:hover { color: var(--accent-text); text-decoration: underline; }
   .turn.playing .when { color: var(--accent-text); }
   #reader[data-audio="none"] .turn .when { pointer-events: none; color: var(--muted); }
+  .turn .who:hover { text-decoration: underline; }
+  .turn .copy { grid-column: 3; grid-row: 1 / span 2; align-self: start; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--muted); opacity: 0; }
+  .turn:hover .copy, .turn .copy:focus-visible { opacity: 1; }
+  .turn .copy:hover { background: var(--raised); color: var(--text); }
+  .turn .copy .icon { width: 14px; height: 14px; stroke-width: 2; }
+  @media (hover: none) { .turn .copy { opacity: 1; } }
 
   /* Player */
   #player { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
@@ -190,6 +221,11 @@
     #status { margin: 16px 20px 0; }
     #text pre { padding: 16px 20px; }
     .turn { display: block; margin: 0; padding: 12px 16px; border-top: 1px solid var(--line-soft); border-left: 3px solid var(--c); }
+    #tools { top: 0; margin: 0; padding: 8px 16px; gap: 8px; border-bottom: 1px solid var(--line-soft); }
+    #find { flex: 1 1 auto; }
+    #download summary span, #download summary::after { display: none; }
+    #download summary { padding: 6px 8px; }
+    .turn .copy { position: absolute; top: 6px; right: 4px; }
     #player { flex-wrap: wrap; gap: 4px 8px; }
     #seek { order: 1; flex-basis: 100%; margin: 0; }
     #clock { margin-left: auto; }
@@ -281,9 +317,25 @@
         <div id="tabs" role="tablist"></div>
       </header>
       <div id="reader-scroll" class="scroll">
+        <div id="tools" hidden>
+          <label id="find">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="find-input" type="search" placeholder="Find" aria-label="Find in this document" autocomplete="off">
+            <span id="find-count" role="status"></span>
+          </label>
+          <button id="only" type="button" aria-label="Show all speakers" hidden></button>
+          <details id="download">
+            <summary aria-label="Download"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg><span>Download</span></summary>
+            <div class="menu">
+              <button type="button" data-format="txt">Text <span class="note">.txt</span></button>
+              <button type="button" data-format="md">Markdown <span class="note">.md</span></button>
+            </div>
+          </details>
+        </div>
         <p id="status" class="note" hidden></p>
         <div id="text"></div>
       </div>
+      <div id="toast" role="status" hidden></div>
     </section>
   </main>
   <script src="/page.js" defer></script>
