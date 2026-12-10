@@ -10,19 +10,21 @@ import urllib.request
 import pytest
 
 from minutes import cli
-from minutes.audio import find_ffmpeg
+from minutes.audio import SAMPLE_RATE, find_ffmpeg
 from minutes.diarizer import Turn
 from minutes.meetings import MeetingError, Meetings
 from minutes.pipeline import SPEAKER_HEADER, transcribe_recording
 from minutes.server import make_server
-from minutes.transcriber import Word
+from minutes.transcriber import Clip, Word
 
 RELAY = "http://127.0.0.1:3250"
 
 
 class FakeTranscriber:
+    model = "fake"
+
     def transcribe(self, audio, language):
-        return f"said in {language}", [Word(0.2, 0.8, f"said in {language}")], []
+        return [Clip(0.0, len(audio) / SAMPLE_RATE, language, [Word(0.2, 0.8, f"said in {language}")])]
 
 
 class FakeDiarizer:
@@ -328,12 +330,12 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     assert request(server + "/api/recording?name=nope")[0] == 400
 
 
-def test_cli_serve_uses_meetings_dir_and_relay_origins(monkeypatch, tmp_path):
+def test_cli_serve_uses_meetings_dir_model_and_relay_origins(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr("minutes.server.serve", lambda *args: calls.append(args))
-    monkeypatch.setattr("minutes.meetings.Meetings", lambda root: root)
+    monkeypatch.setattr("minutes.meetings.Meetings", lambda root, transcriber: (root, type(transcriber).__name__))
     monkeypatch.setenv("MINUTES_MEETINGS_DIR", str(tmp_path))
     monkeypatch.setenv("RELAY_ALLOWED_ORIGINS", "http://a:1, http://b:2")
 
-    assert cli.main(["serve", "--port", "4000"]) == 0
-    assert calls == [(tmp_path, 4000, ["http://a:1", "http://b:2"])]
+    assert cli.main(["serve", "--port", "4000", "--model", "sensevoice"]) == 0
+    assert calls == [((tmp_path, "SenseVoiceTranscriber"), 4000, ["http://a:1", "http://b:2"])]

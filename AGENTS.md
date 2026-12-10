@@ -10,7 +10,7 @@ Minutes is a small command line tool: `minutes transcribe <recording>` writes tr
 - `web/src`: the page, in React and TypeScript. `model.ts` holds its state and every action, the components in `views/` only draw that state and call the actions, `api.ts` is the only code that calls the server, `player.ts` owns the `<audio>` element and `relay.ts` the Relay bridge.
 - `src/minutes/pipeline.py`: writes the meeting folder and builds the speaker transcript, and reads it back as turns.
 - `src/minutes/audio.py`: decodes any recording to 16 kHz mono samples with ffmpeg.
-- `src/minutes/transcriber.py`: SenseVoice through FunASR.
+- `src/minutes/transcriber.py`: finds the speech with fsmn-vad and transcribes it in clips with Qwen3-ASR (default) or SenseVoice.
 - `src/minutes/diarizer.py`: pyannote and the patches it needs.
 - `tests/test_minutes.py` and `tests/test_app.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`. `web/src/*.test.ts*` test the page's rules with `bun test`.
 

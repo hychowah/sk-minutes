@@ -8,7 +8,7 @@ Each recording gets its own folder:
 ~/meetings/weekly-sync/
     weekly-sync.m4a            copy of the recording
     transcript.txt             the transcript
-    transcript.json            raw model output: the language detected for each chunk and when each word was said
+    transcript.json            the model used, and for each stretch of speech the language heard and when each word was said
     speaker_transcript.txt     who said what (with --speakers, and for every upload to minutes serve)
     speakers.json              names you gave the speakers in minutes serve
     bookmarks.json             lines and moments you bookmarked in minutes serve, with your notes
@@ -27,7 +27,7 @@ python3.11 -m venv .venv
 
 If you use conda or micromamba, `micromamba create -p .venv -c conda-forge python=3.11 ffmpeg pip` gives you both.
 
-The install includes PyTorch and takes several GB. The first transcription downloads the speech models (about 900 MB) into `~/.cache/modelscope`.
+The install includes PyTorch and takes several GB. The first transcription downloads the speech models: Qwen3-ASR and its aligner (about 6 GB) into `~/.cache/huggingface`, and a speech detector into `~/.cache/modelscope`.
 
 ## Transcribe a recording
 
@@ -38,8 +38,11 @@ The install includes PyTorch and takes several GB. The first transcription downl
 The command prints the folder it wrote. Any audio or video format that ffmpeg reads works.
 
 - `--language`: `auto` (default, detected chunk by chunk), `zh` Mandarin, `yue` Cantonese, `en` English, `ja` Japanese, `ko` Korean. Set it when the whole recording is in one language.
+- `--model`: `qwen` (default, Qwen3-ASR, the most accurate) or `sensevoice` (SenseVoiceSmall, about 4 times faster but makes more mistakes; downloads about 900 MB on first use).
 - `MINUTES_MEETINGS_DIR`: where the folders go. Default `~/meetings`.
 - Transcribing the same recording again replaces its transcripts.
+
+Only the parts where someone speaks are transcribed, so long silences cost nothing. Chinese is written in Simplified characters, Cantonese words such as 嘅 and 咗 included.
 
 Quiet or distant recordings come out patchy. Record close to the people talking.
 
@@ -57,7 +60,7 @@ Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...). You can name them in `min
 
 ## Use it from your other devices
 
-`minutes serve` starts a small web app on `http://127.0.0.1:3266` (`--port` to change it). In it you can:
+`minutes serve` starts a small web app on `http://127.0.0.1:3266` (`--port` to change it, `--model` as above). In it you can:
 
 - upload a recording from any device that reaches it, pick its language, and watch it get transcribed on this computer, with speaker labels (this needs the Hugging Face login above; without it the upload shows as failed, but its transcript is still there);
 - browse your meetings and read each one's transcript and speaker transcript, with its `summary.md` and its speakers' talk time beside them (in an Overview tab on narrow screens);

@@ -1,23 +1,36 @@
+import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from minutes import cli
 from minutes.audio import SAMPLE_RATE, find_ffmpeg
 from minutes.diarizer import Turn
-from minutes.pipeline import transcribe_recording
-from minutes.transcriber import Word, _words
+from minutes.pipeline import _diarize_speech, transcribe_recording
+from minutes.transcriber import (
+    Clip,
+    SenseVoiceTranscriber,
+    Word,
+    _aligned_words,
+    _Transcriber,
+    _words,
+    speech_spans,
+)
 
 
 class FakeTranscriber:
+    model = "fake"
+
     def __init__(self, words=()):
         self.calls = []
         self.words = list(words)
 
     def transcribe(self, audio, language):
         self.calls.append((len(audio), language))
-        return f"text {len(self.calls)}", self.words, [{"key": "k", "text": f"<|{language}|>text"}]
+        return [Clip(0.0, len(audio) / SAMPLE_RATE, language, self.words)]
 
 
 class FakeDiarizer:
@@ -43,7 +56,7 @@ WORDS = [
 @pytest.fixture
 def recording(tmp_path) -> Path:
     path = tmp_path / "standup.mp3"
-    subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", str(path)], check=True)
+    subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "sine=duration=10", str(path)], check=True)
     return path
 
 
@@ -52,18 +65,21 @@ def test_writes_meeting_folder_and_keeps_other_files(recording, tmp_path):
     (meetings / "standup").mkdir(parents=True)
     (meetings / "standup" / "summary.md").write_text("keep me", encoding="utf-8")
     (meetings / "standup" / "speakers.json").write_text("{}", encoding="utf-8")
-    transcriber = FakeTranscriber()
+    transcriber = FakeTranscriber([Word(0.1, 0.5, "你好"), Word(0.5, 0.5, "。")])
 
     folder = transcribe_recording(recording, meetings, language="zh", transcriber=transcriber)
 
     assert folder == meetings / "standup"
     assert (folder / "standup.mp3").read_bytes() == recording.read_bytes()
-    assert (folder / "transcript.txt").read_text(encoding="utf-8") == "text 1"
-    assert "<|zh|>" in (folder / "transcript.json").read_text(encoding="utf-8")
+    assert (folder / "transcript.txt").read_text(encoding="utf-8") == "你好。"
+    assert json.loads((folder / "transcript.json").read_text(encoding="utf-8")) == {
+        "model": "fake",
+        "clips": [{"start": 0.0, "end": 10.0, "language": "zh", "words": [[0.1, 0.5, "你好"], [0.5, 0.5, "。"]]}],
+    }
     assert (folder / "summary.md").read_text(encoding="utf-8") == "keep me"
     assert not (folder / "speaker_transcript.txt").exists()
     assert (folder / "speakers.json").exists()
-    assert transcriber.calls == [(3 * SAMPLE_RATE, "zh")]
+    assert transcriber.calls == [(10 * SAMPLE_RATE, "zh")]
 
 
 def test_speaker_transcript_gives_each_word_to_the_speaker_talking(recording, tmp_path):
@@ -84,7 +100,62 @@ def test_speaker_transcript_gives_each_word_to_the_speaker_talking(recording, tm
     )
     assert not (folder / "speakers.json").exists()
     assert (folder / "bookmarks.json").exists()
-    assert transcriber.calls == [(3 * SAMPLE_RATE, "yue")]
+    assert transcriber.calls == [(10 * SAMPLE_RATE, "yue")]
+
+
+def test_diarization_hears_only_the_speech_and_its_turns_come_back_in_recording_time():
+    heard = []
+
+    class JoinedDiarizer:
+        def diarize(self, audio):
+            heard.append(len(audio) / SAMPLE_RATE)
+            # 0-2 s is the first span, then 0.5 s of silence, 2.5-5.5 s the two spans that touch, and silence again.
+            return [Turn(0.0, 2.0, "A"), Turn(1.5, 3.0, "B"), Turn(3.0, 5.5, "A")]
+
+    audio = np.zeros(20 * SAMPLE_RATE, dtype=np.float32)
+    turns = _diarize_speech(JoinedDiarizer(), audio, [(1.0, 3.0), (10.0, 12.0), (12.0, 13.0)])
+
+    assert heard == [6.0]
+    assert turns == [Turn(1.0, 3.0, "A"), Turn(2.5, 3.0, "B"), Turn(10.0, 10.5, "B"), Turn(10.5, 13.0, "A")]
+
+
+def test_speech_spans_join_close_speech_and_pad_it_without_overlap():
+    # Close speech joins until a clip would pass 15 s; padding stops halfway to the next clip and at the recording ends.
+    speech = [(1.0, 2.0), (2.5, 4.0), (10.0, 24.0), (24.0, 30.0), (30.5, 31.0)]
+
+    assert speech_spans(speech, 31.2) == [(0.0, 5.0), (9.0, 24.0), (24.0, 31.2)]
+
+
+def test_clips_are_heard_alone_and_their_words_come_back_in_recording_time_in_simplified_chinese():
+    class Model(_Transcriber):
+        def _speech(self, audio):
+            return [(1.0, 2.0), (6.0, 7.0)]
+
+        def _recognise(self, clips, language):
+            self.lengths = [len(clip) / SAMPLE_RATE for clip in clips]
+            return [("Cantonese", [Word(0.25, 0.5, "係"), Word(0.5, 0.75, "嗰")]), ("English", [Word(0.5, 0.75, "OK")])]
+
+    model = Model()
+    clips = model.transcribe(np.zeros(10 * SAMPLE_RATE, dtype=np.float32), "auto")
+
+    assert model.lengths == [3.0, 3.0]
+    # 嗰 stays: its simplified form 𠮶 is a rare character.
+    assert clips == [
+        Clip(0.0, 3.0, "Cantonese", [Word(0.25, 0.5, "系"), Word(0.5, 0.75, "嗰")]),
+        Clip(5.0, 8.0, "English", [Word(5.5, 5.75, " OK")]),
+    ]
+
+
+def test_aligned_words_get_back_the_punctuation_qwen_leaves_out():
+    text = "呢个PLC program，用3.5mm嘅。OK? Yes."
+    tokens = ["呢", "个", "PLC", "program", "用", "35mm", "嘅", "OK", "Yes"]
+
+    words = _aligned_words(
+        text, [SimpleNamespace(text=t, start_time=i, end_time=i + 0.5) for i, t in enumerate(tokens)]
+    )
+
+    assert "".join(word.text for word in words) == text
+    assert words[3:7] == [Word(3, 3.5, " program"), Word(3.5, 3.5, "，"), Word(4, 4.5, "用"), Word(5, 5.5, "3.5mm")]
 
 
 def test_words_get_back_the_spaces_funasr_drops():
@@ -110,6 +181,8 @@ def test_cli_uses_meetings_dir_variable(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "transcribe_recording", fake_transcribe_recording)
     monkeypatch.setenv("MINUTES_MEETINGS_DIR", str(tmp_path))
 
-    assert cli.main(["transcribe", "standup.mp3", "--language", "zh", "--speakers"]) == 0
-    assert calls == [((Path("standup.mp3"), tmp_path), {"language": "zh", "speakers": True})]
+    assert cli.main(["transcribe", "standup.mp3", "--language", "zh", "--speakers", "--model", "sensevoice"]) == 0
+    [(args, kwargs)] = calls
+    assert isinstance(kwargs.pop("transcriber"), SenseVoiceTranscriber)
+    assert (args, kwargs) == ((Path("standup.mp3"), tmp_path), {"language": "zh", "speakers": True})
     assert capsys.readouterr().out.strip() == str(tmp_path / "standup")

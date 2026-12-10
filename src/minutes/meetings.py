@@ -47,7 +47,7 @@ class MeetingError(Exception):
 class Meetings:
     """The meetings folder (one folder per recording, see README). Lists and reads meetings and adds uploaded
     recordings. Uploads are transcribed, with speaker labels, one at a time, each in a fresh process that loads the
-    SenseVoice and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
+    speech and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
     in the README.
@@ -66,9 +66,9 @@ class Meetings:
 
     def __init__(self, root: Path, transcriber=None, diarizer=None) -> None:
         if transcriber is None:
-            from minutes.transcriber import SenseVoiceTranscriber
+            from minutes.transcriber import QwenTranscriber
 
-            transcriber = SenseVoiceTranscriber()
+            transcriber = QwenTranscriber()
         if diarizer is None:
             from minutes.diarizer import PyannoteDiarizer
 

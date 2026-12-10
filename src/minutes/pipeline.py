@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from bisect import bisect_right
 from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from minutes.audio import load_audio
+import numpy as np
+
+from minutes.audio import SAMPLE_RATE, load_audio
 
 if TYPE_CHECKING:
     from minutes.diarizer import Turn
-    from minutes.transcriber import Word
+    from minutes.transcriber import Clip, Word
 
 # Punctuation marks end clauses, and belong to the word before them.
 _PUNCTUATION = frozenset("，。？！；、,.?!;")
@@ -22,6 +25,9 @@ _PUNCTUATION = frozenset("，。？！；、,.?!;")
 MIN_RUN_WORDS = 3
 # One speaker's words start a new block after a clause that ends in a pause at least this long.
 PAUSE_SECONDS = 1.0
+# pyannote hears the speech alone, its clips joined with this much silence, so that a change of speaker at a join has
+# a pause to fall in.
+SEAM_SECONDS = 0.5
 TRANSCRIPT_FILE = "transcript.txt"
 SPEAKER_TRANSCRIPT_FILE = "speaker_transcript.txt"
 # Names given to the speakers of speaker_transcript.txt, {"SPEAKER_00": "Leo"}; see Meetings.name_speaker.
@@ -44,8 +50,8 @@ def transcribe_recording(
     """Write <meetings_dir>/<source name>/ with a copy of the recording, transcript.txt, transcript.json
     and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept, except
     that a new speaker transcript drops the names given to the old one's speakers.
-    The recording is transcribed once. The speaker transcript is that same text, with each word given to the speaker
-    that diarization, run separately on the recording, finds talking when the word was said.
+    Only the speech is transcribed, once, in clips. The speaker transcript is that same text, with each word given to
+    the speaker that diarization, run separately on the same clips, finds talking when the word was said.
     A recording that is already inside its meeting folder (<meetings_dir>/<stem>/<name>) is used where it is."""
     audio = load_audio(source)
 
@@ -55,25 +61,74 @@ def transcribe_recording(
         shutil.copy2(source, folder / source.name)
 
     if transcriber is None:
-        from minutes.transcriber import SenseVoiceTranscriber
+        from minutes.transcriber import QwenTranscriber
 
-        transcriber = SenseVoiceTranscriber()
-    text, words, raw = transcriber.transcribe(audio, language)
-    (folder / TRANSCRIPT_FILE).write_text(text, encoding="utf-8")
-    (folder / "transcript.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        transcriber = QwenTranscriber()
+    clips = transcriber.transcribe(audio, language)
+    words = [word for clip in clips for word in clip.words]
+    (folder / TRANSCRIPT_FILE).write_text("".join(word.text for word in words).strip(), encoding="utf-8")
+    (folder / "transcript.json").write_text(_clips_json(transcriber.model, clips), encoding="utf-8")
 
     if speakers:
         if diarizer is None:
             from minutes.diarizer import PyannoteDiarizer
 
             diarizer = PyannoteDiarizer()
-        transcript = _speaker_transcript(words, diarizer.diarize(audio))
+        transcript = _speaker_transcript(words, _diarize_speech(diarizer, audio, [(c.start, c.end) for c in clips]))
         (folder / SPEAKER_TRANSCRIPT_FILE).write_text(transcript, encoding="utf-8")
         # pyannote numbers speakers differently each run, so old names would label the wrong people. Removing them
         # after the write means a name given meanwhile is lost rather than attached to the wrong speaker.
         (folder / SPEAKER_NAMES_FILE).unlink(missing_ok=True)
 
     return folder
+
+
+def _clips_json(model: str, clips: list[Clip]) -> str:
+    """{"model": ..., "clips": [{"start", "end", "language", "words": [[start, end, text], ...]}, ...]}, a clip a line."""
+    lines = [
+        json.dumps(
+            {
+                "start": round(clip.start, 3),
+                "end": round(clip.end, 3),
+                "language": clip.language,
+                "words": [[round(word.start, 3), round(word.end, 3), word.text] for word in clip.words],
+            },
+            ensure_ascii=False,
+        )
+        for clip in clips
+    ]
+    return f'{{"model": {json.dumps(model)}, "clips": [\n' + ",\n".join(lines) + "\n]}\n"
+
+
+def _diarize_speech(diarizer, audio: np.ndarray, spans: list[tuple[float, float]]) -> list[Turn]:
+    """pyannote's turns over the speech alone: the spans, those that touch as one, joined with SEAM_SECONDS of
+    silence. Its turns are moved back to recording time and cut where they cross a join."""
+    regions: list[list[float]] = []
+    for start, end in spans:
+        if regions and start <= regions[-1][1]:
+            regions[-1][1] = end
+        else:
+            regions.append([start, end])
+    pieces: list[np.ndarray] = []
+    places = []  # (start in the joined audio, start in the recording, length), in seconds
+    at = 0.0
+    for start, end in regions:
+        piece = audio[round(start * SAMPLE_RATE) : round(end * SAMPLE_RATE)]
+        places.append((at, start, len(piece) / SAMPLE_RATE))
+        pieces += [piece, np.zeros(round(SEAM_SECONDS * SAMPLE_RATE), dtype=audio.dtype)]
+        at += len(piece) / SAMPLE_RATE + SEAM_SECONDS
+    if not pieces:
+        return []
+    starts = [joined for joined, _, _ in places]
+    turns = []
+    for turn in diarizer.diarize(np.concatenate(pieces)):
+        for joined, recording, length in places[max(bisect_right(starts, turn.start) - 1, 0) :]:
+            if joined >= turn.end:
+                break
+            start, end = max(turn.start, joined), min(turn.end, joined + length)
+            if start < end:
+                turns.append(turn._replace(start=recording + start - joined, end=recording + end - joined))
+    return turns
 
 
 def _speaker_transcript(words: list[Word], turns: list[Turn]) -> str:
