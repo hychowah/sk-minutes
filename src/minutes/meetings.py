@@ -21,6 +21,7 @@ from minutes.pipeline import (
     SPEAKER_HEADER,
     SPEAKER_NAMES_FILE,
     SPEAKER_TRANSCRIPT_FILE,
+    SUMMARY_FILE,
     TRANSCRIPT_FILE,
     speaker_turns,
     timestamp,
@@ -28,7 +29,7 @@ from minutes.pipeline import (
 )
 from minutes.transcriber import LANGUAGES
 
-_FILES = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
+_FILES = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": SUMMARY_FILE}
 # highlights is built from bookmarks.json; every meeting has it, empty until something is bookmarked.
 DOCUMENTS = (*_FILES, "highlights")
 _BOOKMARKS_FILE = "bookmarks.json"
@@ -49,8 +50,9 @@ class Meetings:
     recordings. Uploads are transcribed, with speaker labels, one at a time, each in a fresh process that loads the
     speech and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
-    The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
-    in the README.
+    The transcriber, diarizer and editor are pickled into that process. Speaker labels need the Hugging Face login
+    described in the README. With an editor (minutes.claude), Claude then corrects the transcripts and writes the
+    summary.
     Names passed to read(), meeting(), recording(), name_speaker(), bookmark(), note() and unbookmark() come from
     untrusted requests: _folder() looks them up among the folders, never joining them into a path.
     A bookmark is a second of the recording with a note: a moment, or a line of the speaker transcript (stored with
@@ -64,7 +66,7 @@ class Meetings:
     A meeting's status is queued, transcribing or failed while this process holds a job for it, otherwise ready when
     it has a transcript and untranscribed when it has none (an upload lost to a restart, or a folder made by hand)."""
 
-    def __init__(self, root: Path, transcriber=None, diarizer=None) -> None:
+    def __init__(self, root: Path, transcriber=None, diarizer=None, editor=None) -> None:
         if transcriber is None:
             from minutes.transcriber import QwenTranscriber
 
@@ -76,6 +78,7 @@ class Meetings:
         self._root = root
         self._transcriber = transcriber
         self._diarizer = diarizer
+        self._editor = editor
         self._lock = threading.Lock()
         # Serialises read-modify-write of the files the page changes in a meeting folder.
         self._write_lock = threading.Lock()
@@ -280,6 +283,7 @@ class Meetings:
                         speakers=True,
                         transcriber=self._transcriber,
                         diarizer=self._diarizer,
+                        editor=self._editor,
                     ).result()
             except Exception as exc:  # noqa: BLE001 - one bad recording must not stop the queue
                 traceback.print_exc()

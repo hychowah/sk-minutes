@@ -333,9 +333,12 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
 def test_cli_serve_uses_meetings_dir_model_and_relay_origins(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr("minutes.server.serve", lambda *args: calls.append(args))
-    monkeypatch.setattr("minutes.meetings.Meetings", lambda root, transcriber: (root, type(transcriber).__name__))
+    monkeypatch.setattr(
+        "minutes.meetings.Meetings", lambda root, transcriber, editor: (root, type(transcriber).__name__, editor)
+    )
     monkeypatch.setenv("MINUTES_MEETINGS_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("RELAY_ALLOWED_ORIGINS", "http://a:1, http://b:2")
 
     assert cli.main(["serve", "--port", "4000", "--model", "sensevoice"]) == 0
-    assert calls == [((tmp_path, "SenseVoiceTranscriber"), 4000, ["http://a:1", "http://b:2"])]
+    assert calls == [((tmp_path, "SenseVoiceTranscriber", None), 4000, ["http://a:1", "http://b:2"])]

@@ -7,6 +7,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
+from minutes.claude import editor_from_environment
 from minutes.pipeline import transcribe_recording
 from minutes.transcriber import LANGUAGES, MODELS
 
@@ -15,7 +16,11 @@ DEFAULT_RELAY_ORIGINS = "http://127.0.0.1:3250,http://localhost:3250,http://127.
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="minutes", description="Transcribe meeting recordings locally.")
+    parser = argparse.ArgumentParser(
+        prog="minutes",
+        description="Transcribe meeting recordings locally. With ANTHROPIC_API_KEY set, Claude then corrects the "
+        "transcripts and writes summary.md.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     model = argparse.ArgumentParser(add_help=False)
     model.add_argument(
@@ -58,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         origins = os.environ.get("RELAY_ALLOWED_ORIGINS", DEFAULT_RELAY_ORIGINS).split(",")
         serve(
-            Meetings(meetings_dir, MODELS[args.model]()),
+            Meetings(meetings_dir, MODELS[args.model](), editor=editor_from_environment()),
             args.port,
             [origin.strip() for origin in origins if origin.strip()],
         )
@@ -69,6 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         language=args.language,
         speakers=args.speakers,
         transcriber=MODELS[args.model](),
+        editor=editor_from_environment(),
     )
     print(folder)
     return 0

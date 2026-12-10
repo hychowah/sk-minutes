@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 from bisect import bisect_right
 from itertools import groupby
 from pathlib import Path
@@ -15,6 +16,7 @@ import numpy as np
 from minutes.audio import SAMPLE_RATE, load_audio
 
 if TYPE_CHECKING:
+    from minutes.claude import Edit
     from minutes.diarizer import Turn
     from minutes.transcriber import Clip, Word
 
@@ -30,6 +32,7 @@ PAUSE_SECONDS = 1.0
 SEAM_SECONDS = 0.5
 TRANSCRIPT_FILE = "transcript.txt"
 SPEAKER_TRANSCRIPT_FILE = "speaker_transcript.txt"
+SUMMARY_FILE = "summary.md"
 # Names given to the speakers of speaker_transcript.txt, {"SPEAKER_00": "Leo"}; see Meetings.name_speaker.
 SPEAKER_NAMES_FILE = "speakers.json"
 # Group 1 of SPEAKER_HEADER is the speaker of a speaker-transcript block; _SPEAKER_BLOCK reads a whole block. Both
@@ -46,12 +49,15 @@ def transcribe_recording(
     speakers: bool = False,
     transcriber=None,
     diarizer=None,
+    editor=None,
 ) -> Path:
     """Write <meetings_dir>/<source name>/ with a copy of the recording, transcript.txt, transcript.json
-    and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept, except
-    that a new speaker transcript drops the names given to the old one's speakers.
+    and, with speakers=True, speaker_transcript.txt. Other files in the folder are kept, except that a new speaker
+    transcript drops the names given to the old one's speakers.
     Only the speech is transcribed, once, in clips. The speaker transcript is that same text, with each word given to
     the speaker that diarization, run separately on the same clips, finds talking when the word was said.
+    The last step, with an editor (minutes.claude), corrects both transcripts and writes summary.md over any old one;
+    transcript.json keeps the words as recognised. When the editor fails, the transcripts stay as recognised.
     A recording that is already inside its meeting folder (<meetings_dir>/<stem>/<name>) is used where it is."""
     audio = load_audio(source)
 
@@ -66,21 +72,83 @@ def transcribe_recording(
         transcriber = QwenTranscriber()
     clips = transcriber.transcribe(audio, language)
     words = [word for clip in clips for word in clip.words]
-    (folder / TRANSCRIPT_FILE).write_text("".join(word.text for word in words).strip(), encoding="utf-8")
+    (folder / TRANSCRIPT_FILE).write_text(_plain(words), encoding="utf-8")
     (folder / "transcript.json").write_text(_clips_json(transcriber.model, clips), encoding="utf-8")
 
+    who = None  # The speaker of each word.
     if speakers:
         if diarizer is None:
             from minutes.diarizer import PyannoteDiarizer
 
             diarizer = PyannoteDiarizer()
-        transcript = _speaker_transcript(words, _diarize_speech(diarizer, audio, [(c.start, c.end) for c in clips]))
-        (folder / SPEAKER_TRANSCRIPT_FILE).write_text(transcript, encoding="utf-8")
+        turns = _diarize_speech(diarizer, audio, [(c.start, c.end) for c in clips])
+        who = _speakers(words, sorted(turns)) if turns else None
+        (folder / SPEAKER_TRANSCRIPT_FILE).write_text(_speaker_transcript(words, who), encoding="utf-8")
         # pyannote numbers speakers differently each run, so old names would label the wrong people. Removing them
         # after the write means a name given meanwhile is lost rather than attached to the wrong speaker.
         (folder / SPEAKER_NAMES_FILE).unlink(missing_ok=True)
 
+    if editor is not None and (lines := _lines(clips, words, who)):
+        try:
+            edits, summary = editor.edit(source.stem, [(label, _text(words[first:end])) for label, first, end in lines])
+        except Exception as exc:  # noqa: BLE001 - the transcripts are written, and stay as recognised
+            print(f"minutes: Claude did not correct the transcript or write the summary: {exc}", file=sys.stderr)
+        else:
+            words, who = _corrected(words, who, [(first, end) for _, first, end in lines], edits)
+            (folder / TRANSCRIPT_FILE).write_text(_plain(words), encoding="utf-8")
+            if speakers:
+                (folder / SPEAKER_TRANSCRIPT_FILE).write_text(_speaker_transcript(words, who), encoding="utf-8")
+            (folder / SUMMARY_FILE).write_text(summary.strip() + "\n", encoding="utf-8")
+
     return folder
+
+
+def _lines(clips: list[Clip], words: list[Word], who: list[str] | None) -> list[tuple[str, int, int]]:
+    """The transcript as the editor reads it, as (label, first word, end): with speakers, the blocks of the speaker
+    transcript, labelled with their speaker and start time; without, the clips, labelled with their start time."""
+    if who:
+        lines = [
+            (f"{speaker} {timestamp(words[first].start)}", first, end) for speaker, first, end in _runs(words, who)
+        ]
+    else:
+        lines, first = [], 0
+        for clip in clips:
+            lines.append((timestamp(clip.start), first, first + len(clip.words)))
+            first += len(clip.words)
+    return [line for line in lines if _text(words[line[1] : line[2]])]
+
+
+def _corrected(
+    words: list[Word], who: list[str] | None, lines: list[tuple[int, int]], edits: list[Edit]
+) -> tuple[list[Word], list[str] | None]:
+    """The words, and their speakers, with each edit made in the text of its line (a range of words). The words an
+    edit touches become one, the first of them, with the new text and the time from its start to the last one's end,
+    so the speaker transcript keeps its speakers and times. An edit whose text is not in its line is skipped."""
+    words = list(words)
+    for edit in edits:
+        if not (0 <= edit.line < len(lines) and edit.find):
+            continue
+        first, end = lines[edit.line]
+        at = "".join(word.text for word in words[first:end]).find(edit.find)
+        if at < 0:
+            continue
+        touched = []  # (index, where the word starts in the line's text)
+        offset = 0
+        for index in range(first, end):
+            if offset < at + len(edit.find) and offset + len(words[index].text) > at:
+                touched.append((index, offset))
+            offset += len(words[index].text)
+        (index, start), (last, last_start) = touched[0], touched[-1]
+        text = words[index].text[: at - start] + edit.replace + words[last].text[at + len(edit.find) - last_start :]
+        for other, _ in touched[1:]:
+            words[other] = words[other]._replace(text="")
+        words[index] = words[index]._replace(end=words[last].end, text=text)
+    kept = [index for index, word in enumerate(words) if word.text]
+    return [words[index] for index in kept], who and [who[index] for index in kept]
+
+
+def _plain(words: list[Word]) -> str:
+    return "".join(word.text for word in words).strip()
 
 
 def _clips_json(model: str, clips: list[Clip]) -> str:
@@ -131,24 +199,29 @@ def _diarize_speech(diarizer, audio: np.ndarray, spans: list[tuple[float, float]
     return turns
 
 
-def _speaker_transcript(words: list[Word], turns: list[Turn]) -> str:
-    """Who said what: one block per run of one speaker's words, split where a clause ends in a pause."""
-    if not turns:
-        return ""
-    blocks = []
-    for speaker, run in groupby(zip(_speakers(words, sorted(turns)), words), key=lambda pair: pair[0]):
-        block: list[Word] = []
-        for _, word in run:
-            if block and _punctuation(block[-1]) and word.start - block[-1].end >= PAUSE_SECONDS:
-                blocks.append(_block(speaker, block))
-                block = []
-            block.append(word)
-        blocks.append(_block(speaker, block))
+def _speaker_transcript(words: list[Word], who: list[str] | None) -> str:
+    """Who said what, given the speaker of each word: a block for each of _runs."""
+    blocks = (_block(speaker, words[first:end]) for speaker, first, end in _runs(words, who or []))
     return "\n\n".join(block for block in blocks if block)
 
 
+def _runs(words: list[Word], who: list[str]) -> list[tuple[str, int, int]]:
+    """(speaker, first word, end) for each run of one speaker's words, split where a clause ends in a pause."""
+    runs = []
+    first = 0
+    for end in range(1, len(who) + 1):
+        if (
+            end == len(who)
+            or who[end] != who[first]
+            or (_punctuation(words[end - 1]) and words[end].start - words[end - 1].end >= PAUSE_SECONDS)
+        ):
+            runs.append((who[first], first, end))
+            first = end
+    return runs
+
+
 def _block(speaker: str, words: list[Word]) -> str:
-    text = "".join(word.text for word in words).strip().lstrip("".join(_PUNCTUATION)).lstrip()
+    text = _text(words)
     # SPEAKER_HEADER and speaker_turns below parse this header.
     return f"[{speaker} | {timestamp(words[0].start)} -> {timestamp(words[-1].end)}]\n{text}" if text else ""
 
@@ -203,6 +276,11 @@ def _smooth(words: list[Word], speakers: list[str]) -> list[str]:
             smoothed += [speaker for speaker, size in runs for _ in range(size)]
             start = end
     return smoothed
+
+
+def _text(words: list[Word]) -> str:
+    """The words of a block or clip as one text, without a punctuation mark that belongs to the text before it."""
+    return "".join(word.text for word in words).strip().lstrip("".join(_PUNCTUATION)).lstrip()
 
 
 def _punctuation(word: Word) -> bool:

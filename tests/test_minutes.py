@@ -8,6 +8,7 @@ import pytest
 
 from minutes import cli
 from minutes.audio import SAMPLE_RATE, find_ffmpeg
+from minutes.claude import ClaudeEditor, Edit
 from minutes.diarizer import Turn
 from minutes.pipeline import _diarize_speech, transcribe_recording
 from minutes.transcriber import (
@@ -37,6 +38,18 @@ class FakeDiarizer:
     def diarize(self, audio):
         # A hands over to B, overlapping by 0.1 s; A cuts in on B for 0.2 s; A is back after a silence.
         return [Turn(0.0, 3.0, "A"), Turn(2.9, 4.3, "B"), Turn(4.3, 4.5, "A"), Turn(4.5, 6.0, "B"), Turn(8.0, 9.0, "A")]
+
+
+class FakeEditor:
+    def __init__(self, answer):
+        self.calls = []
+        self.answer = answer
+
+    def edit(self, meeting, lines):
+        self.calls.append((meeting, lines))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
 
 
 # (start, end, text) of each word, as the transcriber times them, for the turns above.
@@ -101,6 +114,57 @@ def test_speaker_transcript_gives_each_word_to_the_speaker_talking(recording, tm
     assert not (folder / "speakers.json").exists()
     assert (folder / "bookmarks.json").exists()
     assert transcriber.calls == [(10 * SAMPLE_RATE, "yue")]
+
+
+def test_claude_corrects_both_transcripts_word_by_word_and_writes_the_summary(recording, tmp_path):
+    transcriber = FakeTranscriber(Word(*word) for word in WORDS)
+    edits = [
+        Edit(0, "ship Friday", "ship on Friday"),  # across two words
+        Edit(1, "demo", "deploy"),
+        Edit(3, "Yes. ", ""),  # a word, its mark and part of the next
+        Edit(2, "Answers", "Questions"),  # not in its line
+        Edit(9, "Bye", "Ciao"),  # no such line
+    ]
+    editor = FakeEditor((edits, "# Standup\n\nShipping Friday."))
+
+    folder = transcribe_recording(
+        recording, tmp_path, speakers=True, transcriber=transcriber, diarizer=FakeDiarizer(), editor=editor
+    )
+
+    assert editor.calls == [
+        (
+            "standup",
+            [
+                ("A 00:00:00", "We ship Friday"),
+                ("B 00:00:03", "if QA agrees. Then we demo it."),
+                ("B 00:00:05", "Questions?"),
+                ("A 00:00:07", "Yes. Bye."),
+            ],
+        )
+    ]
+    assert (folder / "speaker_transcript.txt").read_text(encoding="utf-8") == (
+        "[A | 00:00:00 -> 00:00:02]\nWe ship on Friday\n\n"
+        "[B | 00:00:03 -> 00:00:04]\nif QA agrees. Then we deploy it.\n\n"
+        "[B | 00:00:05 -> 00:00:06]\nQuestions?\n\n"
+        "[A | 00:00:07 -> 00:00:08]\nBye."
+    )
+    assert (folder / "transcript.txt").read_text(encoding="utf-8") == (
+        "We ship on Friday if QA agrees. Then we deploy it. Questions? Bye."
+    )
+    assert (folder / "summary.md").read_text(encoding="utf-8") == "# Standup\n\nShipping Friday.\n"
+    assert " demo" in (folder / "transcript.json").read_text(encoding="utf-8")
+
+
+def test_without_claude_the_transcript_stays_as_recognised(recording, tmp_path, capsys):
+    editor = FakeEditor(RuntimeError("Claude stopped (refusal)."))
+    transcriber = FakeTranscriber([Word(0.1, 0.5, "你好"), Word(0.5, 0.5, "。")])
+
+    folder = transcribe_recording(recording, tmp_path, transcriber=transcriber, editor=editor)
+
+    assert editor.calls == [("standup", [("00:00:00", "你好。")])]
+    assert (folder / "transcript.txt").read_text(encoding="utf-8") == "你好。"
+    assert not (folder / "summary.md").exists()
+    assert "refusal" in capsys.readouterr().err
 
 
 def test_diarization_hears_only_the_speech_and_its_turns_come_back_in_recording_time():
@@ -180,9 +244,11 @@ def test_cli_uses_meetings_dir_variable(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(cli, "transcribe_recording", fake_transcribe_recording)
     monkeypatch.setenv("MINUTES_MEETINGS_DIR", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
 
     assert cli.main(["transcribe", "standup.mp3", "--language", "zh", "--speakers", "--model", "sensevoice"]) == 0
     [(args, kwargs)] = calls
     assert isinstance(kwargs.pop("transcriber"), SenseVoiceTranscriber)
+    assert isinstance(kwargs.pop("editor"), ClaudeEditor)
     assert (args, kwargs) == ((Path("standup.mp3"), tmp_path), {"language": "zh", "speakers": True})
     assert capsys.readouterr().out.strip() == str(tmp_path / "standup")

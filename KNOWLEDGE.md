@@ -17,6 +17,12 @@ Non-obvious constraints and open issues. Remove an entry when it stops being tru
 - FunASR models load from `~/.cache/modelscope` when present (`transcriber._cached_or_hub`), so later runs skip the hub check. Qwen's load from the Hugging Face cache.
 - WSL2 with the Windows NVIDIA driver uses the GPU with no extra setup. On an RTX 4070, with speakers, a 4.8-hour meeting takes 8 minutes with Qwen (finding the speech 1.7, Qwen 4.3, pyannote 1.9) and 5 with SenseVoice, and Qwen peaks at 7.6 GB of GPU memory. The single pass over all the audio before it took 14 minutes with SenseVoice and asked for 22 GB on the 12 GB card, which WSL serves from system RAM, slowly. fsmn-vad's frame-by-frame Python takes about 22 s per hour of recording, however little of it is speech.
 
+## Claude
+
+- Claude returns its corrections as edits (line, text found in it, replacement), not rewritten text, so it cannot drop or tidy what it leaves alone, and a long meeting's answer stays short. `pipeline._corrected` makes each edit on the words it touches, which merge into one word spanning their times, so `transcript.txt` and the speaker transcript come out of the same corrected words and keep their speakers and times. A line is a speaker block (or a clip without speakers), because Claude needs to know who speaks to correct and summarise.
+- `claude.ClaudeEditor` streams, because a long meeting's answer can outlast a plain request, and sends `fallbacks="default"` (beta `server-side-fallback-2026-07-01`): a request Claude Opus 5.5's safety classifiers decline is run again on the model Anthropic picks, in the same request. A mid-answer fallback continues the text in a new block, so the answer is all text blocks joined.
+- The client is made in the job's own process, not in `ClaudeEditor.__init__`, because `Meetings` pickles the editor into a spawned process.
+
 ## pyannote
 
 - pyannote 3.x predates huggingface_hub 1.x, torch 2.6 and torchaudio 2.9. `diarizer._patch_for_pyannote` restores the APIs it still calls. After upgrading any of these, run one real `--speakers` job.
