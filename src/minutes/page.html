@@ -161,7 +161,7 @@
 
   /* Overview: the summary and the speakers, beside the document or, on narrow screens, as a tab of its own */
   #overview { flex: none; width: 320px; padding: 20px 24px 48px; border-left: 2px solid var(--line); }
-  #overview > section + section { margin-top: 28px; padding-top: 16px; border-top: 2px solid var(--line); }
+  #summary-section:not([hidden]) + section { margin-top: 28px; padding-top: 16px; border-top: 2px solid var(--line); }
   #overview .label { margin-bottom: 8px; }
   #summary { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
   #summary h3, #summary h4, #summary h5 { margin: 14px 0 4px; font-weight: 800; line-height: 1.25; }
@@ -193,19 +193,33 @@
   }
 
   /* Speaker turns */
-  .turn { position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 0 16px; padding: 10px 8px; margin: 0 -8px; }
+  .turn { position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr) auto auto; gap: 0 16px; padding: 10px 8px; margin: 0 -8px; }
   .turn.playing { background: var(--tint); }
   .turn .who, .turn p { grid-column: 2; }
-  .turn .when { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .turn .when:hover { color: var(--accent-text); text-decoration: underline; }
+  .when { grid-column: 1; grid-row: 1 / span 3; align-self: start; padding-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .when:hover { color: var(--accent-text); text-decoration: underline; }
   .turn.playing .when { color: var(--accent-text); }
-  #reader[data-audio="none"] .turn .when { pointer-events: none; color: var(--muted); }
+  #reader[data-audio="none"] .when { pointer-events: none; color: var(--muted); }
   .turn .who:hover { text-decoration: underline; }
-  .turn .copy { grid-column: 3; grid-row: 1 / span 2; align-self: start; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--muted); opacity: 0; }
-  .turn:hover .copy, .turn .copy:focus-visible { opacity: 1; }
-  .turn .copy:hover { background: var(--raised); color: var(--text); }
-  .turn .copy .icon { width: 14px; height: 14px; stroke-width: 2; }
-  @media (hover: none) { .turn .copy { opacity: 1; } }
+  .turn .copy, .turn .star, .highlight .remove { grid-row: 1 / span 2; align-self: start; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .turn .star { grid-column: 3; }
+  .turn .copy { grid-column: 4; }
+  .turn .copy, .turn .star[aria-pressed="false"] { opacity: 0; }
+  .turn:hover .copy, .turn:hover .star, .turn .copy:focus-visible, .turn .star:focus-visible { opacity: 1; }
+  .turn .copy:hover, .turn .star:hover, .highlight .remove:hover { background: var(--raised); color: var(--text); }
+  .turn .copy .icon, .turn .star .icon, .highlight .remove .icon { width: 14px; height: 14px; stroke-width: 2; }
+  .turn .star[aria-pressed="true"] { color: var(--accent); }
+  .turn .star[aria-pressed="true"] .icon { fill: currentColor; }
+  @media (hover: none) { .turn .copy, .turn .star[aria-pressed] { opacity: 1; } }
+
+  /* Highlights */
+  .highlight { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 2px 16px; padding: 12px 8px; margin: 0 -8px; border-bottom: 1px solid var(--line-soft); }
+  .highlight .who, .highlight p, .highlight .note-input { grid-column: 2; }
+  .highlight .remove { grid-column: 3; }
+  .highlight .who { font-size: 13px; font-weight: 700; color: var(--c, var(--muted)); }
+  .highlight p { margin: 0; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note-input { min-width: 0; margin-top: 4px; padding: 4px 0; font-size: 14px; border: 0; border-bottom: 1px dashed var(--line); background: none; }
+  .note-input:focus { border-bottom: 1px solid var(--accent); }
 
   /* Player */
   #player { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
@@ -261,6 +275,8 @@
     #download summary span, #download summary::after { display: none; }
     #download summary { padding: 6px 8px; }
     .turn .copy { position: absolute; top: 6px; right: 4px; }
+    .turn .star { position: absolute; top: 6px; right: 34px; }
+    .highlight { grid-template-columns: 48px minmax(0, 1fr) auto; margin: 0; padding: 12px 16px; }
     #player { flex-wrap: wrap; gap: 4px 8px; }
     #seek { order: 1; flex-basis: 100%; margin: 0; }
     #clock { margin-left: auto; }
@@ -346,6 +362,7 @@
           </div>
           <span id="clock">0:00 / --:--</span>
           <button id="rate" type="button" aria-label="Playback speed">1×</button>
+          <button id="mark" class="skip" type="button" aria-label="Bookmark this moment" title="Bookmark this moment"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
         </div>
         <p id="no-audio" class="note">No playable recording</p>
         <audio id="audio" preload="metadata"></audio>

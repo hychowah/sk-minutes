@@ -1,5 +1,5 @@
-"""The meetings folder as a collection: list meetings, read their documents, name their speakers, and add uploaded
-recordings."""
+"""The meetings folder as a collection: list meetings, read their documents, name their speakers, keep their
+bookmarks, and add uploaded recordings."""
 
 from __future__ import annotations
 
@@ -22,16 +22,22 @@ from minutes.pipeline import (
     SPEAKER_NAMES_FILE,
     SPEAKER_TRANSCRIPT_FILE,
     TRANSCRIPT_FILE,
+    speaker_turns,
+    timestamp,
     transcribe_recording,
 )
 from minutes.transcriber import LANGUAGES
 
-DOCUMENTS = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
+_FILES = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
+# highlights is built from bookmarks.json; every meeting has it, empty until something is bookmarked.
+DOCUMENTS = (*_FILES, "highlights")
+_BOOKMARKS_FILE = "bookmarks.json"
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _WRITTEN_SUFFIXES = {".txt", ".json", ".md"}
 _SPACES = re.compile(r"\s+")
 _NAME_LENGTH = 60
+_NOTE_LENGTH = 200
 
 
 class MeetingError(Exception):
@@ -45,8 +51,13 @@ class Meetings:
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
     in the README.
-    Names passed to read(), recording() and name_speaker() come from untrusted requests: _folder() looks them up among
-    the folders, never joining them into a path.
+    Names passed to read(), recording(), name_speaker(), highlights(), bookmark() and unbookmark() come from untrusted
+    requests: _folder() looks them up among the folders, never joining them into a path.
+    A bookmark is a second of the recording with a note: a moment, or a line of the speaker transcript (stored with
+    its speaker id, because about one line in six starts in the same second as another). Its speaker and line are
+    looked up when it is read, so speaker names carry over; after a new speaker transcript a line bookmark that no
+    longer matches a line becomes a moment.
+    The page's changes (speaker names, bookmarks) never change a folder's modified time, which dates the meeting.
     A meeting's recording is the file named <meeting name><suffix> in its folder, as add() and transcribe_recording
     store it.
 
@@ -74,13 +85,14 @@ class Meetings:
         threading.Thread(target=self._work, name="transcribe", daemon=True).start()
 
     def list(self) -> list[dict]:
-        """Every meeting, newest first: {name, status, error?, documents, modified}."""
+        """Every meeting, newest first: {name, status, error?, documents, modified}. documents are what read() can
+        return for it."""
         folders = sorted(self._folders(), key=lambda folder: folder.stat().st_mtime, reverse=True)
         with self._lock:
             jobs = {name: dict(job) for name, job in self._jobs.items()}
         meetings = []
         for folder in folders:
-            documents = [document for document, file in DOCUMENTS.items() if (folder / file).is_file()]
+            documents = [document for document, file in _FILES.items() if (folder / file).is_file()] + ["highlights"]
             meeting = jobs.get(folder.name) or {"status": "ready" if "transcript" in documents else "untranscribed"}
             meeting.update(
                 name=folder.name,
@@ -92,18 +104,62 @@ class Meetings:
 
     def read(self, name: str, document: str) -> str:
         """A document's text. The speaker transcript shows the names given with name_speaker() in place of
-        SPEAKER_xx."""
+        SPEAKER_xx. highlights has one block per bookmark: "HH:MM:SS · speaker", the line, and "Note: ..." (the speaker
+        and line when the time falls in a turn, the note when there is one), or is empty."""
         if document not in DOCUMENTS:
             raise MeetingError(f"Unknown document {document!r}. Use one of: {', '.join(DOCUMENTS)}.")
         folder = self._folder(name)
-        file = folder / DOCUMENTS[document]
+        if document == "highlights":
+            return "\n\n".join(_highlight_text(highlight) for highlight in _highlights(folder))
+        file = folder / _FILES[document]
         if not file.is_file():
             raise MeetingError(f"{name} has no {document.replace('_', ' ')} yet.")
         text = file.read_text(encoding="utf-8")
         if document == "speaker_transcript":
-            names = _speaker_names(folder)
+            names = _read_json(folder / SPEAKER_NAMES_FILE, {})
             text = SPEAKER_HEADER.sub(lambda match: f"[{names.get(match[1], match[1])} | ", text)
         return text
+
+    def highlights(self, name: str) -> list[dict]:
+        """The meeting's bookmarks in time order as {key, at, speaker, line, note, starred}. key names the bookmark for
+        note() and unbookmark(). speaker (its given name) and line are those of the bookmarked line, or for a moment of
+        the line running at that second (empty in a silence or without a speaker transcript). starred is true for a
+        bookmarked line, which is the line of that speaker starting at that second."""
+        return _highlights(self._folder(name))
+
+    def bookmark(self, name: str, at: int, speaker: str = "") -> None:
+        """Bookmark second `at` of the recording: the line that `speaker` (as shown) starts then, or without a speaker
+        the moment. Bookmarking it again keeps the bookmark and its note."""
+        folder = self._folder(name)
+        with self._write_lock:
+            id_ = ""
+            if speaker:
+                turns, names = _turns_and_names(folder)
+                id_ = next((t[0] for t in turns if t[1] == at and names.get(t[0], t[0]) == speaker), None)
+                if id_ is None:
+                    raise MeetingError(f"{speaker} starts no line at {timestamp(at)} in {name}.")
+            marks = _read_json(folder / _BOOKMARKS_FILE, [])
+            if not any(mark["at"] == at and mark["speaker"] == id_ for mark in marks):
+                marks = sorted([*marks, {"at": at, "speaker": id_, "note": ""}], key=lambda mark: mark["at"])
+                _write_json(folder / _BOOKMARKS_FILE, marks)
+
+    def note(self, name: str, key: str, note: str) -> None:
+        """Set the note of the bookmark `key` (from highlights()); a blank note clears it."""
+        folder = self._folder(name)
+        with self._write_lock:
+            marks = _read_json(folder / _BOOKMARKS_FILE, [])
+            mark = next((mark for mark in marks if _key(mark) == key), None)
+            if mark is None:
+                raise MeetingError("That bookmark was removed.")
+            mark["note"] = _one_line(note, _NOTE_LENGTH)
+            _write_json(folder / _BOOKMARKS_FILE, marks)
+
+    def unbookmark(self, name: str, key: str) -> None:
+        """Remove the bookmark `key` (from highlights()), if it is still there."""
+        folder = self._folder(name)
+        with self._write_lock:
+            marks = _read_json(folder / _BOOKMARKS_FILE, [])
+            _write_json(folder / _BOOKMARKS_FILE, [mark for mark in marks if _key(mark) != key])
 
     def name_speaker(self, name: str, speaker: str, to: str) -> None:
         """Name the speaker shown as `speaker` in the meeting's speaker transcript. Every speaker shown under that
@@ -111,12 +167,11 @@ class Meetings:
         speakers.json stores {id: name}; speaker_transcript.txt keeps the ids."""
         folder = self._folder(name)
         transcript = folder / SPEAKER_TRANSCRIPT_FILE
-        # A line break in a name would break the block headers that readers parse.
-        to = _SPACES.sub(" ", _CONTROL.sub(" ", to)).strip()[:_NAME_LENGTH].strip()
+        to = _one_line(to, _NAME_LENGTH)
         with self._write_lock:
             if not transcript.is_file():
                 raise MeetingError(f"{name} has no speaker transcript yet.")
-            names = _speaker_names(folder)
+            names = _read_json(folder / SPEAKER_NAMES_FILE, {})
             ids = set(SPEAKER_HEADER.findall(transcript.read_text(encoding="utf-8")))
             targets = [id_ for id_ in ids if names.get(id_, id_) == speaker]
             if not targets:
@@ -126,10 +181,7 @@ class Meetings:
                     names[id_] = to
                 else:
                     names.pop(id_, None)
-            # The folder's modified time dates the meeting in the list, so naming a speaker must not change it.
-            times = folder.stat()
             _write_json(folder / SPEAKER_NAMES_FILE, names)
-            os.utime(folder, ns=(times.st_atime_ns, times.st_mtime_ns))
 
     def add(self, filename: str, body: BinaryIO, length: int, language: str) -> str:
         """Store an uploaded recording of `length` bytes as a new meeting and queue it for transcription.
@@ -217,16 +269,63 @@ class Meetings:
                     del self._jobs[name]
 
 
-def _speaker_names(folder: Path) -> dict[str, str]:
-    """{id: name} from speakers.json. Only Minutes writes it, so it is read without checks."""
+def _highlights(folder: Path) -> list[dict]:
+    turns, names = _turns_and_names(folder)
+    highlights = []
+    for mark in _read_json(folder / _BOOKMARKS_FILE, []):
+        at = mark["at"]
+        turn = next((t for t in turns if t[1] == at and t[0] == mark["speaker"]), None) if mark["speaker"] else None
+        starred = turn is not None
+        if not starred:
+            # The latest started line still running, as follow() in page.js marks the line being played. Written end
+            # times are cut to the second, so a line runs until a second past its end.
+            for candidate in turns:
+                if candidate[1] <= at < candidate[2] + 1 and (turn is None or candidate[1] >= turn[1]):
+                    turn = candidate
+        speaker, line = (names.get(turn[0], turn[0]), turn[3]) if turn else ("", "")
+        highlights.append(
+            {"key": _key(mark), "at": at, "speaker": speaker, "line": line, "note": mark["note"], "starred": starred}
+        )
+    return highlights
+
+
+def _turns_and_names(folder: Path) -> tuple[list[tuple[str, int, int, str]], dict[str, str]]:
+    """The speaker transcript's turns, with ids, and the names given to those ids."""
+    transcript = folder / SPEAKER_TRANSCRIPT_FILE
+    turns = speaker_turns(transcript.read_text(encoding="utf-8")) if transcript.is_file() else []
+    return turns, _read_json(folder / SPEAKER_NAMES_FILE, {})
+
+
+def _key(mark: dict) -> str:
+    return f"{mark['at']}/{mark['speaker']}"
+
+
+def _highlight_text(highlight: dict) -> str:
+    lines = [timestamp(highlight["at"]) + (f" · {highlight['speaker']}" if highlight["speaker"] else "")]
+    if highlight["line"]:
+        lines.append(highlight["line"])
+    if highlight["note"]:
+        lines.append(f"Note: {highlight['note']}")
+    return "\n".join(lines)
+
+
+def _one_line(text: str, limit: int) -> str:
+    """`text` as one trimmed line of at most `limit` characters: a line break would break the files readers parse."""
+    return _SPACES.sub(" ", _CONTROL.sub(" ", text)).strip()[:limit].strip()
+
+
+def _read_json(path: Path, empty):
+    """A JSON file Minutes wrote (speakers.json, bookmarks.json), so read without checks; `empty` when missing."""
     try:
-        return json.loads((folder / SPEAKER_NAMES_FILE).read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return empty
 
 
 def _write_json(path: Path, data) -> None:
-    """Replace `path` with `data` as JSON in one step, so a reader never sees half a file."""
+    """Replace `path` with `data` as JSON in one step, so a reader never sees half a file, and keep the folder's
+    times: its modified time dates the meeting in the list."""
+    times = path.parent.stat()
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
     try:
         with open(handle, "w", encoding="utf-8") as file:
@@ -235,6 +334,8 @@ def _write_json(path: Path, data) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    finally:
+        os.utime(path.parent, ns=(times.st_atime_ns, times.st_mtime_ns))
 
 
 def _name_parts(filename: str) -> tuple[str, str]:

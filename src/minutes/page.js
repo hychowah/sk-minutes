@@ -1,20 +1,23 @@
 // The Minutes page: upload recordings, list meetings, read their documents (find in, copy from and download them),
-// see each meeting's summary and speakers beside them, name the speakers, and play their recordings. Inside Relay it
-// also reports which meeting is open and opens the one the agent presents.
+// see each meeting's summary and speakers beside them, name the speakers, play their recordings, and bookmark lines
+// and moments into the meeting's highlights. Inside Relay it also reports which meeting is open and opens the one the
+// agent presents.
 'use strict';
 
-const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers' };
+const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers', highlights: 'Highlights' };
 const STATUS = { queued: 'Queued', transcribing: 'Transcribing…', failed: 'Failed', ready: 'Ready', untranscribed: 'No transcript' };
 const RECENT = 6;
 const $ = id => document.getElementById(id);
 
 let meetings = [];
-// The open meeting. turns is a promise of the parsed speaker transcript, and summary one of summary.md's text; each
-// resolves to null when the meeting has none. Both load once per meeting and documents list (loaded holds that key);
-// turns is shared by the Speakers view, the overview and the player's seek bar. only is the speaker the Speakers view is filtered to, or null.
-// overview is true while the overview, not the document, is selected (it is a tab only on narrow screens).
+// The open meeting. turns is a promise of the parsed speaker transcript and summary one of summary.md's text, each
+// null when the meeting has none; highlights is a promise of its bookmarks as /api/highlights lists them. They load
+// once per meeting and documents list (loaded holds that key); turns is shared by the Speakers view, the overview and
+// the player's seek bar. only is the speaker the Speakers view is filtered to, or null. overview is true while the
+// overview, not the document, is selected (it is a tab only on narrow screens).
 const closed = () => ({
-  name: null, document: null, overview: false, turns: Promise.resolve(null), summary: Promise.resolve(null), loaded: null, only: null,
+  name: null, document: null, overview: false, loaded: null, only: null,
+  turns: Promise.resolve(null), summary: Promise.resolve(null), highlights: Promise.resolve([]),
 });
 let open = closed();
 let bridge = null;
@@ -151,6 +154,7 @@ async function show(name, doc, overview = false) {
     open.turns = meeting.documents.includes('speaker_transcript')
       ? api(readPath(name, 'speaker_transcript')).then(body => parseTurns(body.text), () => null)
       : Promise.resolve(null);
+    open.highlights = api(`/api/highlights?name=${encodeURIComponent(name)}`).then(body => body.highlights, () => []);
     open.summary = meeting.documents.includes('summary')
       ? api(readPath(name, 'summary')).then(body => body.text, () => null)
       : Promise.resolve(null);
@@ -199,12 +203,20 @@ async function show(name, doc, overview = false) {
   if (!doc) { text.replaceChildren(); return; }
   text.replaceChildren(element('p', 'note', 'Loading…'));
   try {
+    if (doc === 'highlights') {
+      const [highlights, turns] = await Promise.all([open.highlights, open.turns]);
+      if (seq !== readSeq) return;
+      text.replaceChildren(...renderHighlights(highlights, turns));
+      applyFilter();
+      return;
+    }
     const turns = doc === 'speaker_transcript' && await open.turns;
     if (seq !== readSeq) return;
     if (turns) {
       text.replaceChildren(...renderTurns(turns));
       applyFilter();
       follow(audio.currentTime);
+      open.highlights.then(highlights => { if (seq === readSeq) paintStars(highlights); });
       return;
     }
     const body = await api(readPath(name, doc));
@@ -238,8 +250,8 @@ function parseTurns(text) {
   return turns.length ? turns : null;
 }
 
-// One block per turn. Its time plays the recording from there, its speaker shows only that speaker's turns, and its
-// copy button copies the turn.
+// One block per turn. Its time plays the recording from there, its speaker shows only that speaker's turns, its star
+// bookmarks it, and its copy button copies it.
 function renderTurns(turns) {
   return turns.map(({ speaker, start, end, text, colour }) => {
     const turn = element('div', 'turn');
@@ -261,7 +273,17 @@ function renderTurns(turns) {
     copy.title = 'Copy';
     copy.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="13" height="13" x="9" y="9"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
     copy.addEventListener('click', () => copyText(`${speaker} ${formatClock(start)}\n${text}`));
-    turn.append(who, when, element('p', '', text), copy);
+    const star = element('button', 'star');
+    star.type = 'button';
+    star.setAttribute('aria-label', 'Bookmark this line');
+    star.setAttribute('aria-pressed', 'false');
+    star.title = 'Bookmark';
+    star.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg>';
+    star.addEventListener('click', () => changeBookmarks(highlights => {
+      const mark = highlights.find(h => starOf(h, start, speaker));
+      return mark ? ['DELETE', { key: mark.key }] : ['POST', { at: start, speaker }];
+    }));
+    turn.append(who, when, element('p', '', text), star, copy);
     return turn;
   });
 }
@@ -393,6 +415,87 @@ function renderInline(node, text) {
     else node.append(element('em', '', part.slice(1, -1)));
   });
   return node;
+}
+
+// ---- Highlights: bookmarked lines and moments ----
+
+let bookmarkChanges = Promise.resolve();
+
+// Makes one change to the bookmarks, after the changes before it, and shows the result. decide(highlights) gets the
+// bookmarks as they are by then and returns the change: ['POST', {at, speaker?}] bookmarks a line (or without a
+// speaker a moment), ['PATCH', {key, note}] sets a note, ['DELETE', {key}] removes one. Resolves to whether it worked.
+function changeBookmarks(decide) {
+  const name = open.name;
+  let method;
+  const change = bookmarkChanges
+    .then(() => open.highlights)
+    .then(highlights => {
+      const [chosen, params] = decide(highlights);
+      method = chosen;
+      const query = new URLSearchParams({ name, ...params });
+      return api(`/api/highlights?${query}`, { method, headers: { 'X-Minutes': '1' } });
+    })
+    .then(({ highlights }) => {
+      if (open.name !== name) return true;
+      open.highlights = Promise.resolve(highlights);
+      // A new note is already in its box; redrawing would take the focus from the next one.
+      if (method === 'PATCH') return true;
+      if (open.document !== 'highlights') {
+        paintStars(highlights);
+        return true;
+      }
+      return open.turns.then(turns => {
+        if (open.name !== name || open.document !== 'highlights') return true;
+        $('text').replaceChildren(...renderHighlights(highlights, turns));
+        applyFilter();
+        return true;
+      });
+    }, error => { toast(error.message); return false; });
+  bookmarkChanges = change;
+  return change;
+}
+
+// Whether a highlight is the bookmark of the line `speaker` starts at `start`.
+function starOf(highlight, start, speaker) {
+  return highlight.starred && highlight.at === start && highlight.speaker === speaker;
+}
+
+function paintStars(highlights) {
+  for (const turn of $('text').querySelectorAll('.turn')) {
+    const starred = highlights.some(h => starOf(h, Number(turn.dataset.start), turn.dataset.speaker));
+    turn.querySelector('.star').setAttribute('aria-pressed', String(starred));
+  }
+}
+
+// One row per bookmark: its time plays from there, then the speaker and line, a note box (Enter or leaving it saves)
+// and a remove button. turns, when given, colours the speakers as everywhere else.
+function renderHighlights(highlights, turns) {
+  if (!highlights.length)
+    return [element('p', 'note', 'Nothing bookmarked yet. Star a line in Speakers, or press the bookmark button in the player while listening.')];
+  const colours = new Map((turns || []).map(turn => [turn.speaker, turn.colour]));
+  return highlights.map(({ key, at, speaker, line, note }) => {
+    const row = element('div', 'highlight');
+    if (colours.has(speaker)) row.style.setProperty('--c', colours.get(speaker));
+    const when = element('button', 'when', formatClock(at));
+    when.type = 'button';
+    when.setAttribute('aria-label', `Play from ${formatClock(at)}`);
+    when.addEventListener('click', () => playFrom(at));
+    const input = element('input', 'note-input');
+    input.value = note;
+    input.placeholder = 'Add a note';
+    input.maxLength = 200;
+    input.setAttribute('aria-label', `Note for ${formatClock(at)}`);
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') input.blur(); });
+    input.addEventListener('change', () => changeBookmarks(() => ['PATCH', { key, note: input.value }]));
+    const remove = element('button', 'remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove the bookmark at ${formatClock(at)}`);
+    remove.title = 'Remove';
+    remove.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+    remove.addEventListener('click', () => changeBookmarks(() => ['DELETE', { key }]));
+    row.append(when, element('span', 'who', speaker || 'Moment'), ...(line ? [element('p', '', line)] : []), input, remove);
+    return row;
+  });
 }
 
 function formatClock(seconds) {
@@ -620,6 +723,10 @@ $('play').addEventListener('click', () => audio.paused ? audio.play().catch(() =
 $('back15').addEventListener('click', () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
 $('forward15').addEventListener('click', () => { audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 15); });
 $('seek-input').addEventListener('input', event => { audio.currentTime = Number(event.target.value); });
+$('mark').addEventListener('click', async () => {
+  const at = Math.floor(audio.currentTime);
+  if (await changeBookmarks(() => ['POST', { at }])) toast(`Bookmarked ${formatClock(at)}`);
+});
 $('rate').addEventListener('click', () => {
   const rate = RATES[(RATES.indexOf(audio.playbackRate) + 1) % RATES.length];
   audio.playbackRate = audio.defaultPlaybackRate = rate;

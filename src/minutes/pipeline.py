@@ -19,8 +19,10 @@ TRANSCRIPT_FILE = "transcript.txt"
 SPEAKER_TRANSCRIPT_FILE = "speaker_transcript.txt"
 # Names given to the speakers of speaker_transcript.txt, {"SPEAKER_00": "Leo"}; see Meetings.name_speaker.
 SPEAKER_NAMES_FILE = "speakers.json"
-# Group 1 is the speaker of a speaker-transcript block. It must agree with the header _speaker_transcript writes.
+# Group 1 of SPEAKER_HEADER is the speaker of a speaker-transcript block; _SPEAKER_BLOCK reads a whole block. Both
+# must agree with the header _speaker_transcript writes (its comment names the other readers).
 SPEAKER_HEADER = re.compile(r"^\[(.+?) \| ", re.MULTILINE)
+_SPEAKER_BLOCK = re.compile(r"\[(.+) \| (\d+):(\d\d):(\d\d) -> (\d+):(\d\d):(\d\d)\]\n(.*)", re.DOTALL)
 
 
 def transcribe_recording(
@@ -72,9 +74,19 @@ def _speaker_transcript(audio: np.ndarray, turns, transcriber, language: str) ->
         start, end = _clip_bounds(turn.start, turn.end, total_seconds)
         text, _ = transcriber.transcribe(audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)], language)
         if text.strip():
-            # SPEAKER_HEADER above and parseTurns in page.js parse this header.
-            blocks.append(f"[{turn.speaker} | {_timestamp(turn.start)} -> {_timestamp(turn.end)}]\n{text.strip()}")
+            # SPEAKER_HEADER and speaker_turns below, and parseTurns in page.js, parse this header.
+            blocks.append(f"[{turn.speaker} | {timestamp(turn.start)} -> {timestamp(turn.end)}]\n{text.strip()}")
     return "\n\n".join(blocks)
+
+
+def speaker_turns(text: str) -> list[tuple[str, int, int, str]]:
+    """The blocks of a speaker transcript as (speaker, start, end, text), times in whole seconds, in file order."""
+    turns = []
+    for block in re.split(r"\n\n(?=\[)", text.strip()):
+        if match := _SPEAKER_BLOCK.fullmatch(block):
+            h1, m1, s1, h2, m2, s2 = (int(part) for part in match.group(2, 3, 4, 5, 6, 7))
+            turns.append((match[1], h1 * 3600 + m1 * 60 + s1, h2 * 3600 + m2 * 60 + s2, match[8]))
+    return turns
 
 
 def _merge_turns(turns):
@@ -94,6 +106,7 @@ def _clip_bounds(start: float, end: float, total_seconds: float) -> tuple[float,
     return start, min(total_seconds, start + MIN_CLIP_SECONDS)
 
 
-def _timestamp(seconds: float) -> str:
+def timestamp(seconds: float) -> str:
+    """HH:MM:SS, as the speaker transcript writes times."""
     whole = int(seconds)
     return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}"

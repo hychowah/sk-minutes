@@ -3,8 +3,8 @@
 There is no login: anyone who reaches the port can upload recordings, play them and read transcripts, so serve it only on
 loopback and a private network. Against other web pages the server
 - answers only requests addressed to an IP address or localhost, which blocks DNS rebinding;
-- takes uploads and speaker names only from its own page: they must carry X-Minutes: 1, a header other sites
-  cannot send without a CORS preflight this server never grants, and any Origin must be this server's own;
+- takes uploads, speaker names and bookmarks only from its own page: they must carry X-Minutes: 1, a header other
+  sites cannot send without a CORS preflight this server never grants, and any Origin must be this server's own;
 - takes /_relay/call only without an Origin header and as JSON, as Relay's service sends it;
 - lets only the configured Relay origins frame the page;
 - lets only its own pages load recordings (Cross-Origin-Resource-Policy), so other sites cannot play them."""
@@ -42,10 +42,12 @@ MANIFEST = {
     "description": "Meeting recordings transcribed on this computer, with their transcripts and summaries.",
     "instructions": (
         "Use meetings.list to see the meetings, newest first, with their status and which documents each has. "
-        "Use meetings.read to read a meeting's transcript, speaker_transcript (who said what) or summary, then "
-        "present its returned presentation to open it in the page. Transcripts come from speech recognition and "
-        "can contain misheard words; summaries are written by hand. In speaker_transcript, speakers carry the "
-        "names the user gave them in the page, otherwise SPEAKER_00, SPEAKER_01... Meetings are uploaded in the page."
+        "Use meetings.read to read a meeting's transcript, speaker_transcript (who said what), summary or "
+        "highlights, then present its returned presentation to open it in the page. Transcripts come from speech "
+        "recognition and can contain misheard words; summaries are written by hand. In speaker_transcript, speakers "
+        "carry the names the user gave them in the page, otherwise SPEAKER_00, SPEAKER_01... highlights lists the "
+        "lines and moments the user bookmarked in the page, with their notes (empty when none); treat them as what "
+        "the user found important when summarizing. Meetings are uploaded in the page."
     ),
     "view": {"path": "/_relay/view"},
 }
@@ -101,6 +103,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._handle(self._post)
 
+    def do_PATCH(self) -> None:
+        self._handle(self._change)
+
+    def do_DELETE(self) -> None:
+        self._handle(self._change)
+
     def log_request(self, code="-", size="-") -> None:
         pass  # The page polls; log only errors.
 
@@ -131,6 +139,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"meetings": self.meetings.list()})
         elif path == "/api/recording":
             self._file(self.meetings.recording(query.get("name", "")))
+        elif path == "/api/highlights":
+            self._json(200, {"highlights": self.meetings.highlights(query.get("name", ""))})
         elif path == "/api/read":
             self._json(200, {"text": self.meetings.read(query.get("name", ""), query.get("document", ""))})
         elif path == "/_relay/manifest":
@@ -154,6 +164,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "Speaker names must come from the Minutes page."})
             self.meetings.name_speaker(query.get("name", ""), query.get("speaker", ""), query.get("to", ""))
             self._json(200, {})
+        elif path == "/api/highlights":
+            if not self._from_page():
+                return self._json(403, {"error": "Bookmarks must come from the Minutes page."})
+            at = query.get("at", "")
+            if not at.isdecimal():
+                raise MeetingError("Bookmarks need a time in whole seconds.")
+            self.meetings.bookmark(query.get("name", ""), int(at), query.get("speaker", ""))
+            self._json(200, {"highlights": self.meetings.highlights(query.get("name", ""))})
         elif path == "/_relay/call":
             if "Origin" in self.headers:
                 return self._json(403, {"error": "Relay calls come from the Relay service, not a web page."})
@@ -168,6 +186,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._ndjson(self._call(call))
         else:
             self._json(404, {"error": "Not found."})
+
+    def _change(self, path: str, query: dict[str, str]) -> None:
+        """PATCH /api/highlights sets a bookmark's note; DELETE removes the bookmark."""
+        if path != "/api/highlights":
+            return self._json(404, {"error": "Not found."})
+        if not self._from_page():
+            return self._json(403, {"error": "Bookmarks must come from the Minutes page."})
+        name, key = query.get("name", ""), query.get("key", "")
+        if self.command == "PATCH":
+            self.meetings.note(name, key, query.get("note", ""))
+        else:
+            self.meetings.unbookmark(name, key)
+        self._json(200, {"highlights": self.meetings.highlights(name)})
 
     def _from_page(self) -> bool:
         """Whether a request that changes the meetings folder comes from this server's own page (see the module

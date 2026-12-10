@@ -5,9 +5,9 @@ Minutes is a small command line tool: `minutes transcribe <recording>` writes tr
 ## Layout
 
 - `src/minutes/cli.py`: the command.
-- `src/minutes/meetings.py`: the meetings folder for the web app: lists and reads meetings, finds their recordings, keeps the speaker names given in the page, stores uploads and transcribes them one at a time.
+- `src/minutes/meetings.py`: the meetings folder for the web app: lists and reads meetings, finds their recordings, keeps the speaker names and bookmarks given in the page, stores uploads and transcribes them one at a time.
 - `src/minutes/server.py`: `minutes serve`, the web app and the Relay app protocol (v2), with its security rules. `page.html` and `page.js` are its page.
-- `src/minutes/pipeline.py`: writes the meeting folder and builds the speaker transcript.
+- `src/minutes/pipeline.py`: writes the meeting folder and builds the speaker transcript, and reads it back as turns.
 - `src/minutes/audio.py`: decodes any recording to 16 kHz mono samples with ffmpeg.
 - `src/minutes/transcriber.py`: SenseVoice through FunASR.
 - `src/minutes/diarizer.py`: pyannote and the patches it needs.

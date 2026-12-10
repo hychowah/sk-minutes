@@ -11,9 +11,10 @@ Each recording gets its own folder:
     transcript.json            raw model output, including the language detected for each chunk
     speaker_transcript.txt     who said what (with --speakers, and for every upload to minutes serve)
     speakers.json              names you gave the speakers in minutes serve
+    bookmarks.json             lines and moments you bookmarked in minutes serve, with your notes
 ```
 
-Files you add to a folder yourself, such as `summary.md`, are kept when you transcribe the recording again. Transcribing it again with speakers removes `speakers.json`, because the new run numbers the speakers differently.
+Files you add to a folder yourself, such as `summary.md`, are kept when you transcribe the recording again. Transcribing it again with speakers removes `speakers.json`, because the new run numbers the speakers differently. Bookmarks are kept; a bookmarked line that changed becomes a bookmark of that moment.
 
 ## Setup
 
@@ -62,7 +63,8 @@ Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...). You can name them in `min
 - browse your meetings and read each one's transcript and speaker transcript, with its `summary.md` and its speakers' talk time beside them (in an Overview tab on narrow screens);
 - name a meeting's speakers with the pencil next to each. Give two speakers the same name to merge them, or clear a name to go back to `SPEAKER_xx`. The names show on the page, in downloads and in what Relay reads; `speaker_transcript.txt` keeps the numbers;
 - play a meeting's recording. In the speaker transcript, click a time to play from there; the line being played is highlighted;
-- find words in the open document, show one speaker's lines by clicking their name, copy a line, and download the document as text or Markdown.
+- find words in the open document, show one speaker's lines by clicking their name, copy a line, and download the document as text or Markdown;
+- bookmark a line with its star, or the moment you are hearing with the bookmark button in the player. The Highlights tab lists them, plays from each, and takes a note for each. Relay can read them too, so an agent writing a summary knows what you marked.
 
 An upload becomes a meeting named after the file. If that name is taken, it gets `-2`, `-3` and so on, so nothing is overwritten. Uploads are transcribed one at a time. A server restart drops uploads still waiting; their meetings show "No transcript" and can be transcribed with `minutes transcribe` as above.
 

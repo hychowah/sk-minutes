@@ -54,6 +54,7 @@ def test_speaker_transcript_merges_and_widens_turns(recording, tmp_path):
     transcriber = FakeTranscriber()
     (tmp_path / "standup").mkdir()
     (tmp_path / "standup" / "speakers.json").write_text('{"A": "Leo"}', encoding="utf-8")
+    (tmp_path / "standup" / "bookmarks.json").write_text("[]", encoding="utf-8")
 
     folder = transcribe_recording(
         recording, tmp_path, language="yue", speakers=True, transcriber=transcriber, diarizer=FakeDiarizer()
@@ -63,6 +64,7 @@ def test_speaker_transcript_merges_and_widens_turns(recording, tmp_path):
         "[A | 00:00:00 -> 00:00:02]\ntext 2\n\n[B | 00:00:02 -> 00:00:02]\ntext 3"
     )
     assert not (folder / "speakers.json").exists()
+    assert (folder / "bookmarks.json").exists()
     assert transcriber.calls == [(3 * SAMPLE_RATE, "yue"), (2 * SAMPLE_RATE, "yue"), (SAMPLE_RATE, "yue")]
 
 
