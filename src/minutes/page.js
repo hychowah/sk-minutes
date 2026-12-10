@@ -183,14 +183,15 @@ function renderTurns(text) {
 const fileInput = $('file');
 const drop = $('drop');
 fileInput.addEventListener('change', () => fileInput.files[0] && upload(fileInput.files[0]));
-drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragover', () => drop.classList.add('over'));
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', event => {
-  event.preventDefault();
   drop.classList.remove('over');
   const file = event.dataTransfer.files[0];
-  if (file) upload(file);
+  if (file && !fileInput.disabled) upload(file);
 });
+// A file dropped anywhere else, or while an upload runs, would otherwise open in the tab and abort the upload.
+for (const type of ['dragover', 'drop']) document.addEventListener(type, event => event.preventDefault());
 
 function formatSize(bytes) {
   return bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`;

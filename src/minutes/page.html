@@ -22,7 +22,9 @@
     --font: var(--relay-font, "Archivo", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
     --accent-text: color-mix(in srgb, var(--accent) 75%, var(--text));
     --line-soft: color-mix(in srgb, var(--text) 14%, var(--bg));
-    --spk-1: #1d5fb8; --spk-2: #a84a00; --spk-3: #7a3db8; --spk-4: #25704c;
+    /* light-dark() follows the colour scheme Relay sets on <html>, which prefers-color-scheme does not see. */
+    --spk-1: light-dark(#1d5fb8, #86b4f5); --spk-2: light-dark(#a84a00, #f5a35f);
+    --spk-3: light-dark(#7a3db8, #c9a2f2); --spk-4: light-dark(#25704c, #79cfa3);
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
@@ -36,7 +38,6 @@
       --line: var(--relay-line, color-mix(in srgb, #efedec 34%, transparent));
       --tint: var(--relay-tint, #3b1912);
       --danger: var(--relay-danger, #ff9783);
-      --spk-1: #86b4f5; --spk-2: #f5a35f; --spk-3: #c9a2f2; --spk-4: #79cfa3;
     }
   }
   * { box-sizing: border-box; }
