@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -16,6 +17,10 @@ MERGE_GAP_SECONDS = 0.35
 MIN_CLIP_SECONDS = 1.0
 TRANSCRIPT_FILE = "transcript.txt"
 SPEAKER_TRANSCRIPT_FILE = "speaker_transcript.txt"
+# Names given to the speakers of speaker_transcript.txt, {"SPEAKER_00": "Leo"}; see Meetings.name_speaker.
+SPEAKER_NAMES_FILE = "speakers.json"
+# Group 1 is the speaker of a speaker-transcript block. It must agree with the header _speaker_transcript writes.
+SPEAKER_HEADER = re.compile(r"^\[(.+?) \| ", re.MULTILINE)
 
 
 def transcribe_recording(
@@ -28,7 +33,8 @@ def transcribe_recording(
     diarizer=None,
 ) -> Path:
     """Write <meetings_dir>/<source name>/ with a copy of the recording, transcript.txt, transcript.json
-    and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept.
+    and, with speakers=True, speaker_transcript.txt. Other files in the folder, such as summary.md, are kept, except
+    that a new speaker transcript drops the names given to the old one's speakers.
     A recording that is already inside its meeting folder (<meetings_dir>/<stem>/<name>) is used where it is."""
     audio = load_audio(source)
 
@@ -52,6 +58,9 @@ def transcribe_recording(
             diarizer = PyannoteDiarizer()
         transcript = _speaker_transcript(audio, diarizer.diarize(audio), transcriber, language)
         (folder / SPEAKER_TRANSCRIPT_FILE).write_text(transcript, encoding="utf-8")
+        # pyannote numbers speakers differently each run, so old names would label the wrong people. Removing them
+        # after the write means a name given meanwhile is lost rather than attached to the wrong speaker.
+        (folder / SPEAKER_NAMES_FILE).unlink(missing_ok=True)
 
     return folder
 
@@ -63,6 +72,7 @@ def _speaker_transcript(audio: np.ndarray, turns, transcriber, language: str) ->
         start, end = _clip_bounds(turn.start, turn.end, total_seconds)
         text, _ = transcriber.transcribe(audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)], language)
         if text.strip():
+            # SPEAKER_HEADER above and parseTurns in page.js parse this header.
             blocks.append(f"[{turn.speaker} | {_timestamp(turn.start)} -> {_timestamp(turn.end)}]\n{text.strip()}")
     return "\n\n".join(blocks)
 

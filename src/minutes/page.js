@@ -1,31 +1,38 @@
-// The Minutes page: upload recordings, list meetings, read their documents (find in, copy from and download them) and
-// play their recordings. Inside Relay it also reports which meeting is open and opens the one the agent presents.
+// The Minutes page: upload recordings, list meetings, read their documents (find in, copy from and download them),
+// see each meeting's summary and speakers beside them, name the speakers, and play their recordings. Inside Relay it
+// also reports which meeting is open and opens the one the agent presents.
 'use strict';
 
-const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers', summary: 'Summary' };
+const LABELS = { transcript: 'Transcript', speaker_transcript: 'Speakers' };
 const STATUS = { queued: 'Queued', transcribing: 'Transcribing…', failed: 'Failed', ready: 'Ready', untranscribed: 'No transcript' };
 const RECENT = 6;
 const $ = id => document.getElementById(id);
 
 let meetings = [];
-// The open meeting. turns is a promise of its parsed speaker transcript (null without one), loaded once per meeting
-// and documents list (loaded holds that key) and shared by the Speakers view and the player's seek bar. only is the
-// speaker the Speakers view is filtered to, or null.
-const closed = () => ({ name: null, document: null, turns: Promise.resolve(null), loaded: null, only: null });
+// The open meeting. turns is a promise of the parsed speaker transcript, and summary one of summary.md's text; each
+// resolves to null when the meeting has none. Both load once per meeting and documents list (loaded holds that key);
+// turns is shared by the Speakers view, the overview and the player's seek bar. only is the speaker the Speakers view is filtered to, or null.
+// overview is true while the overview, not the document, is selected (it is a tab only on narrow screens).
+const closed = () => ({
+  name: null, document: null, overview: false, turns: Promise.resolve(null), summary: Promise.resolve(null), loaded: null, only: null,
+});
 let open = closed();
 let bridge = null;
 let pollTimer = null;
 let readSeq = 0;
 
-async function api(path) {
-  const response = await fetch(path, { cache: 'no-store' });
+async function api(path, init = {}) {
+  const response = await fetch(path, { cache: 'no-store', ...init });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error || `Request failed (${response.status}).`);
   return body;
 }
 
+// The summary lives in the overview, so the overview reports itself as the summary document Relay knows.
 function context() {
-  return { viewId: 'meeting', state: open.name ? { name: open.name, ...(open.document && { document: open.document }) } : {} };
+  const summary = open.overview && meetings.find(m => m.name === open.name)?.documents.includes('summary');
+  const doc = summary ? 'summary' : open.document;
+  return { viewId: 'meeting', state: open.name ? { name: open.name, ...(doc && { document: doc }) } : {} };
 }
 
 function manualChange() {
@@ -70,7 +77,7 @@ async function refresh() {
   if (after && before && (after.status !== before.status || after.documents.join() !== before.documents.join())) {
     // The open meeting changed under us, most often a transcription finishing.
     const doc = after.documents.includes(open.document) ? open.document : defaultDocument(after);
-    await show(after.name, doc).catch(() => {});
+    await show(after.name, doc, open.overview).catch(() => {});
   }
   schedulePoll();
 }
@@ -120,17 +127,21 @@ function markOpen() {
     button.setAttribute('aria-current', String(button.dataset.name === open.name));
 }
 
+// The document a meeting opens on. The summary is not one: it is always in the overview.
 function defaultDocument(meeting) {
-  return meeting.documents.includes('transcript') ? 'transcript' : meeting.documents[0] || null;
+  return ['transcript', 'speaker_transcript'].find(doc => meeting.documents.includes(doc)) || null;
 }
 
 // ---- Reader ----
 
-// Opens a meeting and one of its documents (or none when it has no documents yet) and resolves once rendered.
-async function show(name, doc) {
+// Opens a meeting and one of its documents (or none when it has no documents yet), with the overview selected or not,
+// and resolves once rendered.
+async function show(name, doc, overview = false) {
   const meeting = meetings.find(m => m.name === name);
+  const sameMeeting = open.name === name;
   open.name = name;
   open.document = doc;
+  open.overview = overview;
   const seq = ++readSeq;
   const key = `${name}\n${meeting.documents.join()}`;
   if (open.loaded !== key) {
@@ -140,20 +151,38 @@ async function show(name, doc) {
     open.turns = meeting.documents.includes('speaker_transcript')
       ? api(readPath(name, 'speaker_transcript')).then(body => parseTurns(body.text), () => null)
       : Promise.resolve(null);
+    open.summary = meeting.documents.includes('summary')
+      ? api(readPath(name, 'summary')).then(body => body.text, () => null)
+      : Promise.resolve(null);
     open.turns.then(turns => { if (open.loaded === key) playerTimeline(turns); });
+    // Reloading the same meeting keeps the old overview until the new one is ready, so it does not jump.
+    if (!sameMeeting) renderOverview(null, null);
+    Promise.all([open.summary, open.turns]).then(([summary, turns]) => {
+      if (open.loaded === key) renderOverview(summary, turns);
+    });
   }
   setView('reader');
   markOpen();
   $('name').textContent = name;
   $('meta').textContent = `${formatTime(meeting.modified)} · ${STATUS[meeting.status] || meeting.status}`;
-  $('tabs').replaceChildren(...meeting.documents.map(tabDoc => {
-    const tab = element('button', '', LABELS[tabDoc] || tabDoc);
-    tab.type = 'button';
-    tab.setAttribute('role', 'tab');
+  const tabs = meeting.documents.filter(tabDoc => tabDoc in LABELS).map(tabDoc => {
+    const tab = element('button', '', LABELS[tabDoc]);
     tab.setAttribute('aria-selected', String(tabDoc === doc));
     tab.addEventListener('click', () => show(name, tabDoc).catch(() => {}).then(manualChange));
     return tab;
-  }));
+  });
+  if (meeting.documents.some(tabDoc => tabDoc === 'summary' || tabDoc === 'speaker_transcript')) {
+    const tab = element('button', 'overview-tab', 'Overview');
+    tab.setAttribute('aria-selected', String(overview));
+    tab.addEventListener('click', () => show(name, doc, true).catch(() => {}).then(manualChange));
+    tabs.push(tab);
+  }
+  for (const tab of tabs) {
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+  }
+  $('tabs').replaceChildren(...tabs);
+  $('reader').dataset.pane = overview ? 'overview' : 'document';
 
   const status = $('status');
   const note = meeting.status === 'failed' ? `Failed: ${meeting.error || 'unknown error'}`
@@ -235,6 +264,135 @@ function renderTurns(turns) {
     turn.append(who, when, element('p', '', text), copy);
     return turn;
   });
+}
+
+// ---- Overview: the summary and the speakers beside the document ----
+
+// Fills the overview with the summary and each speaker's talk time; the overview hides when it has neither.
+function renderOverview(summary, turns) {
+  $('summary').replaceChildren(...(summary ? renderMarkdown(summary) : []));
+  $('summary-section').hidden = !summary;
+  $('speakers').replaceChildren(...(turns ? speakerTotals(turns).map(renderSpeaker) : []));
+  $('speakers-section').hidden = !turns;
+  $('overview').hidden = !summary && !turns;
+}
+
+// Each speaker once, in order of appearance, with their colour and the seconds of their turns added up.
+function speakerTotals(turns) {
+  const totals = new Map();
+  for (const { speaker, colour, start, end } of turns) {
+    const total = totals.get(speaker) || totals.set(speaker, { speaker, colour, seconds: 0 }).get(speaker);
+    total.seconds += end - start;
+  }
+  return [...totals.values()];
+}
+
+// A speaker's row: their name shows only their turns, and the pencil renames them for this meeting.
+function renderSpeaker({ speaker, colour, seconds }) {
+  const row = element('li');
+  row.style.setProperty('--c', colour);
+  const name = element('button', 'who', speaker);
+  name.type = 'button';
+  name.title = 'Show only this speaker';
+  name.addEventListener('click', async () => {
+    await show(open.name, 'speaker_transcript').catch(() => {});
+    filterSpeaker(speaker);
+    manualChange();
+  });
+  const rename = element('button', 'rename');
+  rename.type = 'button';
+  rename.setAttribute('aria-label', `Rename ${speaker}`);
+  rename.title = 'Rename';
+  rename.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg>';
+  rename.addEventListener('click', () => renameSpeaker(name, speaker));
+  row.append(element('span', 'mark'), name, element('span', 'talk', formatClock(seconds)), rename);
+  return row;
+}
+
+// Swaps a speaker's name for a text box. Enter or leaving the box saves, Escape cancels; a blank name restores the
+// SPEAKER_xx label. Saving reloads the meeting, so every view shows the new name.
+function renameSpeaker(name, speaker) {
+  const input = element('input', 'rename-input');
+  input.value = speaker;
+  input.maxLength = 60;
+  input.setAttribute('aria-label', `New name for ${speaker}`);
+  let done = false;
+  const finish = async save => {
+    if (done) return;
+    done = true;
+    const to = input.value.trim();
+    input.replaceWith(name);
+    if (!save || to === speaker) return;
+    const meeting = open.name;
+    const query = `name=${encodeURIComponent(meeting)}&speaker=${encodeURIComponent(speaker)}&to=${encodeURIComponent(to)}`;
+    try {
+      await api(`/api/speakers?${query}`, { method: 'POST', headers: { 'X-Minutes': '1' } });
+    } catch (error) {
+      return toast(error.message);
+    }
+    if (open.name !== meeting) return;
+    // Reload, keeping the reader where it was and the speaker filter on the renamed speaker.
+    const only = open.only === speaker ? to || null : open.only;
+    const scrollTop = $('reader-scroll').scrollTop;
+    open.loaded = null;
+    await show(meeting, open.document, open.overview).catch(() => {});
+    if (open.name !== meeting) return;
+    filterSpeaker(only);
+    $('reader-scroll').scrollTop = scrollTop;
+  };
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') finish(true);
+    else if (event.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+  name.replaceWith(input);
+  input.select();
+}
+
+// Markdown for the summary, as far as summaries use it: # to ###### headings (shown one size down, to fit the panel),
+// flat - * + bullet and 1. 1) numbered lists, paragraphs that keep their line breaks, **bold**, and *italic* with no
+// space inside the asterisks. Underscores are never markup, so SPEAKER_00 stays whole; everything else is plain text.
+// Builds nodes from text only, never HTML.
+function renderMarkdown(text) {
+  const nodes = [];
+  let list = null;
+  let paragraph = null;
+  for (const line of text.split(/\r?\n/)) {
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const item = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/);
+    if (!line.trim()) {
+      list = paragraph = null;
+    } else if (heading) {
+      nodes.push(renderInline(element(`h${Math.min(heading[1].length + 2, 5)}`), heading[2]));
+      list = paragraph = null;
+    } else if (item) {
+      const tag = item[1] ? 'UL' : 'OL';
+      if (list?.tagName !== tag) {
+        list = element(tag);
+        if (item[2] && item[2] !== '1') list.start = Number(item[2]);
+        nodes.push(list);
+      }
+      list.append(renderInline(element('li'), item[3]));
+      paragraph = null;
+    } else if (paragraph) {
+      paragraph.append('\n');
+      renderInline(paragraph, line);
+    } else {
+      paragraph = renderInline(element('p'), line);
+      nodes.push(paragraph);
+      list = null;
+    }
+  }
+  return nodes;
+}
+
+function renderInline(node, text) {
+  text.split(/(\*\*[^*]+\*\*|\*[^\s*](?:[^*]*[^\s*])?\*)/).forEach((part, index) => {
+    if (index % 2 === 0) node.append(part);
+    else if (part.startsWith('**')) node.append(element('strong', '', part.slice(2, -2)));
+    else node.append(element('em', '', part.slice(1, -1)));
+  });
+  return node;
 }
 
 function formatClock(seconds) {
@@ -549,7 +707,8 @@ async function present(intent, { signal }) {
   if (!meeting) throw new Error(`No meeting named ${name}.`);
   const doc = intent.state.document || 'transcript';
   if (!meeting.documents.includes(doc)) throw new Error(`${name} has no ${LABELS[doc] || doc}.`);
-  await show(name, doc);
+  if (doc === 'summary') await show(name, defaultDocument(meeting), true);
+  else await show(name, doc);
   signal.throwIfAborted();
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   signal.throwIfAborted();

@@ -10,9 +10,10 @@ Each recording gets its own folder:
     transcript.txt             the transcript
     transcript.json            raw model output, including the language detected for each chunk
     speaker_transcript.txt     who said what (with --speakers, and for every upload to minutes serve)
+    speakers.json              names you gave the speakers in minutes serve
 ```
 
-Files you add to a folder yourself, such as `summary.md`, are kept when you transcribe the recording again.
+Files you add to a folder yourself, such as `summary.md`, are kept when you transcribe the recording again. Transcribing it again with speakers removes `speakers.json`, because the new run numbers the speakers differently.
 
 ## Setup
 
@@ -51,14 +52,15 @@ To transcribe a meeting again, for example with another `--language`, give it th
 2. Log in once with `.venv/bin/hf auth login`, or set `HF_TOKEN`.
 3. Run `minutes transcribe <recording> --speakers`.
 
-Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...), not named. Tested on Windows and on WSL.
+Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...). You can name them in `minutes serve` (below). Tested on Windows and on WSL.
 
 ## Use it from your other devices
 
 `minutes serve` starts a small web app on `http://127.0.0.1:3266` (`--port` to change it). In it you can:
 
 - upload a recording from any device that reaches it, pick its language, and watch it get transcribed on this computer, with speaker labels (this needs the Hugging Face login above; without it the upload shows as failed, but its transcript is still there);
-- browse your meetings and read each one's transcript, speaker transcript and `summary.md`;
+- browse your meetings and read each one's transcript and speaker transcript, with its `summary.md` and its speakers' talk time beside them (in an Overview tab on narrow screens);
+- name a meeting's speakers with the pencil next to each. Give two speakers the same name to merge them, or clear a name to go back to `SPEAKER_xx`. The names show on the page, in downloads and in what Relay reads; `speaker_transcript.txt` keeps the numbers;
 - play a meeting's recording. In the speaker transcript, click a time to play from there; the line being played is highlighted;
 - find words in the open document, show one speaker's lines by clicking their name, copy a line, and download the document as text or Markdown.
 

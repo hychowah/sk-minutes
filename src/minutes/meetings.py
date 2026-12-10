@@ -1,8 +1,11 @@
-"""The meetings folder as a collection: list meetings, read their documents, and add uploaded recordings."""
+"""The meetings folder as a collection: list meetings, read their documents, name their speakers, and add uploaded
+recordings."""
 
 from __future__ import annotations
 
+import json
 import multiprocessing
+import os
 import queue
 import re
 import shutil
@@ -14,13 +17,21 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from minutes.pipeline import SPEAKER_TRANSCRIPT_FILE, TRANSCRIPT_FILE, transcribe_recording
+from minutes.pipeline import (
+    SPEAKER_HEADER,
+    SPEAKER_NAMES_FILE,
+    SPEAKER_TRANSCRIPT_FILE,
+    TRANSCRIPT_FILE,
+    transcribe_recording,
+)
 from minutes.transcriber import LANGUAGES
 
 DOCUMENTS = {"transcript": TRANSCRIPT_FILE, "speaker_transcript": SPEAKER_TRANSCRIPT_FILE, "summary": "summary.md"}
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _WRITTEN_SUFFIXES = {".txt", ".json", ".md"}
+_SPACES = re.compile(r"\s+")
+_NAME_LENGTH = 60
 
 
 class MeetingError(Exception):
@@ -34,8 +45,8 @@ class Meetings:
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
     in the README.
-    Names passed to read() and recording() come from untrusted requests: _folder() looks them up among the folders,
-    never joining them into a path.
+    Names passed to read(), recording() and name_speaker() come from untrusted requests: _folder() looks them up among
+    the folders, never joining them into a path.
     A meeting's recording is the file named <meeting name><suffix> in its folder, as add() and transcribe_recording
     store it.
 
@@ -55,6 +66,8 @@ class Meetings:
         self._transcriber = transcriber
         self._diarizer = diarizer
         self._lock = threading.Lock()
+        # Serialises read-modify-write of the files the page changes in a meeting folder.
+        self._write_lock = threading.Lock()
         self._jobs: dict[str, dict[str, str]] = {}
         self._queue: queue.Queue[tuple[str, Path, str]] = queue.Queue()
         root.mkdir(parents=True, exist_ok=True)
@@ -78,12 +91,45 @@ class Meetings:
         return meetings
 
     def read(self, name: str, document: str) -> str:
+        """A document's text. The speaker transcript shows the names given with name_speaker() in place of
+        SPEAKER_xx."""
         if document not in DOCUMENTS:
             raise MeetingError(f"Unknown document {document!r}. Use one of: {', '.join(DOCUMENTS)}.")
-        file = self._folder(name) / DOCUMENTS[document]
+        folder = self._folder(name)
+        file = folder / DOCUMENTS[document]
         if not file.is_file():
             raise MeetingError(f"{name} has no {document.replace('_', ' ')} yet.")
-        return file.read_text(encoding="utf-8")
+        text = file.read_text(encoding="utf-8")
+        if document == "speaker_transcript":
+            names = _speaker_names(folder)
+            text = SPEAKER_HEADER.sub(lambda match: f"[{names.get(match[1], match[1])} | ", text)
+        return text
+
+    def name_speaker(self, name: str, speaker: str, to: str) -> None:
+        """Name the speaker shown as `speaker` in the meeting's speaker transcript. Every speaker shown under that
+        label takes the name, so speakers given one name stay merged. A blank name restores the SPEAKER_xx label.
+        speakers.json stores {id: name}; speaker_transcript.txt keeps the ids."""
+        folder = self._folder(name)
+        transcript = folder / SPEAKER_TRANSCRIPT_FILE
+        # A line break in a name would break the block headers that readers parse.
+        to = _SPACES.sub(" ", _CONTROL.sub(" ", to)).strip()[:_NAME_LENGTH].strip()
+        with self._write_lock:
+            if not transcript.is_file():
+                raise MeetingError(f"{name} has no speaker transcript yet.")
+            names = _speaker_names(folder)
+            ids = set(SPEAKER_HEADER.findall(transcript.read_text(encoding="utf-8")))
+            targets = [id_ for id_ in ids if names.get(id_, id_) == speaker]
+            if not targets:
+                raise MeetingError(f"No speaker {speaker!r} in {name}.")
+            for id_ in targets:
+                if to and to != id_:
+                    names[id_] = to
+                else:
+                    names.pop(id_, None)
+            # The folder's modified time dates the meeting in the list, so naming a speaker must not change it.
+            times = folder.stat()
+            _write_json(folder / SPEAKER_NAMES_FILE, names)
+            os.utime(folder, ns=(times.st_atime_ns, times.st_mtime_ns))
 
     def add(self, filename: str, body: BinaryIO, length: int, language: str) -> str:
         """Store an uploaded recording of `length` bytes as a new meeting and queue it for transcription.
@@ -169,6 +215,26 @@ class Meetings:
             else:
                 with self._lock:
                     del self._jobs[name]
+
+
+def _speaker_names(folder: Path) -> dict[str, str]:
+    """{id: name} from speakers.json. Only Minutes writes it, so it is read without checks."""
+    try:
+        return json.loads((folder / SPEAKER_NAMES_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def _write_json(path: Path, data) -> None:
+    """Replace `path` with `data` as JSON in one step, so a reader never sees half a file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with open(handle, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _name_parts(filename: str) -> tuple[str, str]:

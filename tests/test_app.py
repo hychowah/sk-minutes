@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import threading
 import time
@@ -12,7 +13,7 @@ from minutes import cli
 from minutes.audio import find_ffmpeg
 from minutes.diarizer import Turn
 from minutes.meetings import MeetingError, Meetings
-from minutes.pipeline import transcribe_recording
+from minutes.pipeline import SPEAKER_HEADER, transcribe_recording
 from minutes.server import make_server
 
 RELAY = "http://127.0.0.1:3250"
@@ -103,6 +104,34 @@ def test_read_refuses_unknown_names_and_documents(tmp_path):
             meetings.read(name, document)
 
 
+def test_named_speakers_show_in_the_speaker_transcript_only(tmp_path):
+    meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
+    folder = tmp_path / "standup"
+    folder.mkdir()
+    transcript = "[SPEAKER_00 | 00:00:00 -> 00:00:02]\nhi\n\n[SPEAKER_01 | 00:00:02 -> 00:00:04]\nhello"
+    (folder / "speaker_transcript.txt").write_text(transcript, encoding="utf-8")
+    (folder / "transcript.txt").write_text("hi hello", encoding="utf-8")
+    os.utime(folder, (1_000_000_000, 1_000_000_000))
+
+    def speakers():
+        return SPEAKER_HEADER.findall(meetings.read("standup", "speaker_transcript"))
+
+    meetings.name_speaker("standup", "SPEAKER_00", " Leo\n Chan ")
+    assert speakers() == ["Leo Chan", "SPEAKER_01"]
+    assert (folder / "speaker_transcript.txt").read_text(encoding="utf-8") == transcript
+    assert folder.stat().st_mtime == 1_000_000_000
+    meetings.name_speaker("standup", "SPEAKER_01", "Leo Chan")
+    meetings.name_speaker("standup", "Leo Chan", "Mei")
+    assert speakers() == ["Mei", "Mei"]
+    meetings.name_speaker("standup", "Mei", "")
+    assert speakers() == ["SPEAKER_00", "SPEAKER_01"]
+    assert meetings.read("standup", "transcript") == "hi hello"
+    (tmp_path / "plain").mkdir()
+    for name, speaker in [("standup", "SPEAKER_09"), ("plain", "SPEAKER_00"), ("../standup", "SPEAKER_00")]:
+        with pytest.raises(MeetingError):
+            meetings.name_speaker(name, speaker, "Leo")
+
+
 def test_recording_is_the_file_named_after_its_meeting(tmp_path):
     meetings = Meetings(tmp_path, FakeTranscriber(), FakeDiarizer())
     (tmp_path / "transcript").mkdir()
@@ -168,6 +197,9 @@ def test_server_guards(server):
     assert request(upload, b"x")[0] == 403
     assert request(upload, b"x", {"X-Minutes": "1", "Origin": "null"})[0] == 403
     assert request(upload, b"x", {"X-Minutes": "1", "Origin": "http://evil.example"})[0] == 403
+    rename = server + "/api/speakers?name=a&speaker=SPEAKER_00&to=Leo"
+    assert request(rename, b"")[0] == 403
+    assert request(rename, b"", {"X-Minutes": "1", "Origin": "http://evil.example"})[0] == 403
     call = json.dumps({"operation": "meetings.list"}).encode()
     assert request(server + "/_relay/call", call, {"Content-Type": "application/json", "Origin": RELAY})[0] == 403
     assert request(server + "/_relay/call", call, {"Content-Type": "text/plain"})[0] == 415
@@ -200,6 +232,12 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     assert call("meetings.delete", {})["type"] == "error"
     status, _, body = request(server + "/api/read?name=team%20sync&document=transcript")
     assert json.loads(body) == {"text": "said in zh"}
+    rename = server + "/api/speakers?name=team%20sync&speaker=SPEAKER_00&to=Leo"
+    assert request(rename, b"", {"X-Minutes": "1", "Origin": origin})[0] == 200
+    named = call("meetings.read", {"name": "team sync", "document": "speaker_transcript"})["result"]["data"]["text"]
+    assert named.startswith("[Leo | ")
+    status, _, body = request(server + "/api/read?name=team%20sync&document=speaker_transcript")
+    assert json.loads(body)["text"] == named
 
     recording = server + "/api/recording?name=team%20sync"
     status, headers, body = request(recording)

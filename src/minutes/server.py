@@ -3,8 +3,8 @@
 There is no login: anyone who reaches the port can upload recordings, play them and read transcripts, so serve it only on
 loopback and a private network. Against other web pages the server
 - answers only requests addressed to an IP address or localhost, which blocks DNS rebinding;
-- takes uploads only from its own page: they must carry X-Minutes: 1, a header other sites cannot send without a
-  CORS preflight this server never grants, and any Origin must be this server's own;
+- takes uploads and speaker names only from its own page: they must carry X-Minutes: 1, a header other sites
+  cannot send without a CORS preflight this server never grants, and any Origin must be this server's own;
 - takes /_relay/call only without an Origin header and as JSON, as Relay's service sends it;
 - lets only the configured Relay origins frame the page;
 - lets only its own pages load recordings (Cross-Origin-Resource-Policy), so other sites cannot play them."""
@@ -44,7 +44,8 @@ MANIFEST = {
         "Use meetings.list to see the meetings, newest first, with their status and which documents each has. "
         "Use meetings.read to read a meeting's transcript, speaker_transcript (who said what) or summary, then "
         "present its returned presentation to open it in the page. Transcripts come from speech recognition and "
-        "can contain misheard words; summaries are written by hand. Meetings are uploaded in the page."
+        "can contain misheard words; summaries are written by hand. In speaker_transcript, speakers carry the "
+        "names the user gave them in the page, otherwise SPEAKER_00, SPEAKER_01... Meetings are uploaded in the page."
     ),
     "view": {"path": "/_relay/view"},
 }
@@ -144,13 +145,15 @@ class _Handler(BaseHTTPRequestHandler):
         if length < 0:
             return self._json(400, {"error": "Bad Content-Length."})
         if path == "/api/meetings":
-            origin = self.headers.get("Origin")
-            if self.headers.get("X-Minutes") != "1" or (
-                origin is not None and urlsplit(origin).netloc != self.headers["Host"]
-            ):
+            if not self._from_page():
                 return self._json(403, {"error": "Uploads must come from the Minutes page."})
             name = self.meetings.add(query.get("filename", ""), self.rfile, length, query.get("language", "auto"))
             self._json(202, {"name": name})
+        elif path == "/api/speakers":
+            if not self._from_page():
+                return self._json(403, {"error": "Speaker names must come from the Minutes page."})
+            self.meetings.name_speaker(query.get("name", ""), query.get("speaker", ""), query.get("to", ""))
+            self._json(200, {})
         elif path == "/_relay/call":
             if "Origin" in self.headers:
                 return self._json(403, {"error": "Relay calls come from the Relay service, not a web page."})
@@ -165,6 +168,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._ndjson(self._call(call))
         else:
             self._json(404, {"error": "Not found."})
+
+    def _from_page(self) -> bool:
+        """Whether a request that changes the meetings folder comes from this server's own page (see the module
+        docstring)."""
+        origin = self.headers.get("Origin")
+        return self.headers.get("X-Minutes") == "1" and (
+            origin is None or urlsplit(origin).netloc == self.headers["Host"]
+        )
 
     def _call(self, call) -> dict:
         """Run one Relay operation and return its terminal NDJSON event."""

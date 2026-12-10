@@ -35,6 +35,7 @@ def test_writes_meeting_folder_and_keeps_other_files(recording, tmp_path):
     meetings = tmp_path / "meetings"
     (meetings / "standup").mkdir(parents=True)
     (meetings / "standup" / "summary.md").write_text("keep me", encoding="utf-8")
+    (meetings / "standup" / "speakers.json").write_text("{}", encoding="utf-8")
     transcriber = FakeTranscriber()
 
     folder = transcribe_recording(recording, meetings, language="zh", transcriber=transcriber)
@@ -45,11 +46,14 @@ def test_writes_meeting_folder_and_keeps_other_files(recording, tmp_path):
     assert "<|zh|>" in (folder / "transcript.json").read_text(encoding="utf-8")
     assert (folder / "summary.md").read_text(encoding="utf-8") == "keep me"
     assert not (folder / "speaker_transcript.txt").exists()
+    assert (folder / "speakers.json").exists()
     assert transcriber.calls == [(3 * SAMPLE_RATE, "zh")]
 
 
 def test_speaker_transcript_merges_and_widens_turns(recording, tmp_path):
     transcriber = FakeTranscriber()
+    (tmp_path / "standup").mkdir()
+    (tmp_path / "standup" / "speakers.json").write_text('{"A": "Leo"}', encoding="utf-8")
 
     folder = transcribe_recording(
         recording, tmp_path, language="yue", speakers=True, transcriber=transcriber, diarizer=FakeDiarizer()
@@ -58,6 +62,7 @@ def test_speaker_transcript_merges_and_widens_turns(recording, tmp_path):
     assert (folder / "speaker_transcript.txt").read_text(encoding="utf-8") == (
         "[A | 00:00:00 -> 00:00:02]\ntext 2\n\n[B | 00:00:02 -> 00:00:02]\ntext 3"
     )
+    assert not (folder / "speakers.json").exists()
     assert transcriber.calls == [(3 * SAMPLE_RATE, "yue"), (2 * SAMPLE_RATE, "yue"), (SAMPLE_RATE, "yue")]
 
 
