@@ -8,7 +8,7 @@ Each recording gets its own folder:
 ~/meetings/weekly-sync/
     weekly-sync.m4a            copy of the recording
     transcript.txt             the transcript
-    transcript.json            raw model output, including the language detected for each chunk
+    transcript.json            raw model output: the language detected for each chunk and when each word was said
     speaker_transcript.txt     who said what (with --speakers, and for every upload to minutes serve)
     speakers.json              names you gave the speakers in minutes serve
     bookmarks.json             lines and moments you bookmarked in minutes serve, with your notes

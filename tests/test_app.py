@@ -15,13 +15,14 @@ from minutes.diarizer import Turn
 from minutes.meetings import MeetingError, Meetings
 from minutes.pipeline import SPEAKER_HEADER, transcribe_recording
 from minutes.server import make_server
+from minutes.transcriber import Word
 
 RELAY = "http://127.0.0.1:3250"
 
 
 class FakeTranscriber:
     def transcribe(self, audio, language):
-        return f"said in {language}", []
+        return f"said in {language}", [Word(0.2, 0.8, f"said in {language}")], []
 
 
 class FakeDiarizer:
@@ -77,7 +78,7 @@ def test_upload_is_transcribed_and_readable(tmp_path, audio):
     assert name == "standup"
     assert wait_for(meetings, name, "ready")["documents"] == ["transcript", "speaker_transcript", "highlights"]
     assert meetings.read(name, "transcript") == "said in yue"
-    assert meetings.read(name, "speaker_transcript") == "[SPEAKER_00 | 00:00:00 -> 00:00:01]\nsaid in yue"
+    assert meetings.read(name, "speaker_transcript") == "[SPEAKER_00 | 00:00:00 -> 00:00:00]\nsaid in yue"
     assert (tmp_path / "standup" / "standup.mp3").read_bytes() == audio
 
 
