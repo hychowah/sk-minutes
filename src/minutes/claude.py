@@ -100,5 +100,6 @@ class ClaudeEditor:
 
 
 def editor_from_environment() -> ClaudeEditor | None:
-    """Claude when an API key is set, otherwise None: transcripts are then left as the speech model wrote them."""
+    """Claude when an API key is set, otherwise None. Having an editor sends nothing: a transcription uses it only when
+    asked to (minutes transcribe --claude, or an upload's Claude box)."""
     return ClaudeEditor() if os.environ.get("ANTHROPIC_API_KEY") else None

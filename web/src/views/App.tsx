@@ -17,7 +17,7 @@ export function App() {
       <Sidebar state={state} />
       <main>
         {screen.view === 'library' && <Library state={state} />}
-        {screen.view === 'upload' && <Upload upload={state.upload} />}
+        {screen.view === 'upload' && <Upload upload={state.upload} claude={state.claude} />}
         {screen.view === 'reader' && <Reader key={screen.name} screen={screen} meetings={state.meetings} />}
         {/* Always in the document, so screen readers announce what appears in it. */}
         <div id="toast" role="status" hidden={!state.toast}>
@@ -97,7 +97,8 @@ function Library({ state: { meetings, listError } }: { state: State }) {
   );
 }
 
-function Upload({ upload: { language, file } }: { upload: State['upload'] }) {
+/** claude: whether the server can send a transcript to Claude; without it the Claude box is not offered. */
+function Upload({ upload: { language, claude: ask, file }, claude }: { upload: State['upload']; claude: boolean }) {
   const [over, setOver] = useState(false);
   const busy = !!file && !file.error;
   const progress = file?.progress ?? 0;
@@ -182,6 +183,15 @@ function Upload({ upload: { language, file } }: { upload: State['upload'] }) {
               ))}
             </div>
           </div>
+          {claude && (
+            <label id="claude">
+              <input type="checkbox" checked={ask} onChange={event => model.setClaude(event.target.checked)} />
+              <span>
+                Correct and summarise with Claude
+                <span className="note">Sends the transcript, not the recording, to Anthropic.</span>
+              </span>
+            </label>
+          )}
         </div>
       </div>
     </section>

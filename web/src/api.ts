@@ -56,7 +56,8 @@ function url(path: string, query: Query): string {
   return search ? `${path}?${search}` : path;
 }
 
-export const list = () => request<{ meetings: MeetingEntry[] }>('/api/meetings').then(body => body.meetings);
+/** The meetings, and whether an upload can ask for Claude (the server has a Claude key). */
+export const list = () => request<{ meetings: MeetingEntry[]; claude: boolean }>('/api/meetings');
 export const meeting = (name: string) => request<Meeting>('/api/meeting', { name });
 /** A document's text as Relay reads it: the speaker transcript with the given names, the highlights as text. */
 export const read = (name: string, document: DocumentName) =>
@@ -74,12 +75,18 @@ export const note = (name: string, key: string, note: string) =>
 export const unbookmark = (name: string, key: string) =>
   request<Meeting>('/api/highlights', { name, key }, 'DELETE');
 
-/** Uploads a recording to be transcribed in `language` and resolves to the new meeting's name. onProgress gets the
- * fraction sent so far. XMLHttpRequest, because fetch reports no upload progress. */
-export function upload(file: File, language: string, onProgress: (fraction: number) => void): Promise<string> {
+/** Uploads a recording to be transcribed in `language`, then corrected and summarised by Claude when `claude`, and
+ * resolves to the new meeting's name. onProgress gets the fraction sent so far. XMLHttpRequest, because fetch reports
+ * no upload progress. */
+export function upload(
+  file: File,
+  language: string,
+  claude: boolean,
+  onProgress: (fraction: number) => void,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open('POST', url('/api/meetings', { filename: file.name, language }));
+    request.open('POST', url('/api/meetings', { filename: file.name, language, ...(claude && { claude: 1 }) }));
     request.setRequestHeader('X-Minutes', '1');
     request.upload.addEventListener('progress', event => {
       if (event.lengthComputable) onProgress(event.loaded / event.total);

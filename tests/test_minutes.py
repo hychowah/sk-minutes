@@ -235,7 +235,7 @@ def test_words_get_back_the_spaces_funasr_drops():
     assert words[2] == Word(0.2, 0.4, " send")
 
 
-def test_cli_uses_meetings_dir_variable(monkeypatch, tmp_path, capsys):
+def test_cli_uses_meetings_dir_variable_and_claude_only_when_asked(monkeypatch, tmp_path, capsys):
     calls = []
 
     def fake_transcribe_recording(*args, **kwargs):
@@ -246,9 +246,19 @@ def test_cli_uses_meetings_dir_variable(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("MINUTES_MEETINGS_DIR", str(tmp_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
 
-    assert cli.main(["transcribe", "standup.mp3", "--language", "zh", "--speakers", "--model", "sensevoice"]) == 0
+    command = ["transcribe", "standup.mp3", "--language", "zh", "--speakers", "--model", "sensevoice", "--claude"]
+    assert cli.main(command) == 0
     [(args, kwargs)] = calls
     assert isinstance(kwargs.pop("transcriber"), SenseVoiceTranscriber)
     assert isinstance(kwargs.pop("editor"), ClaudeEditor)
     assert (args, kwargs) == ((Path("standup.mp3"), tmp_path), {"language": "zh", "speakers": True})
     assert capsys.readouterr().out.strip() == str(tmp_path / "standup")
+
+    # Without --claude nothing goes to Claude, even with a key; --claude without a key stops before transcribing.
+    assert cli.main(["transcribe", "standup.mp3"]) == 0
+    assert calls[1][1]["editor"] is None
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    with pytest.raises(SystemExit):
+        cli.main(["transcribe", "standup.mp3", "--claude"])
+    assert len(calls) == 2
+    assert "--claude needs ANTHROPIC_API_KEY" in capsys.readouterr().err

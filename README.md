@@ -1,6 +1,6 @@
 # Minutes
 
-Minutes turns meeting recordings into text on your own computer. It is tuned for Mandarin, Cantonese and English, and uses an NVIDIA GPU when there is one. With a Claude API key, Claude then corrects the transcript and writes the minutes.
+Minutes turns meeting recordings into text on your own computer. It is tuned for Mandarin, Cantonese and English, and uses an NVIDIA GPU when there is one. When you ask for it, Claude then corrects the transcript and writes the minutes.
 
 Each recording gets its own folder:
 
@@ -10,12 +10,12 @@ Each recording gets its own folder:
     transcript.txt             the transcript
     transcript.json            the model used, and for each stretch of speech the language heard and when each word was said
     speaker_transcript.txt     who said what (with --speakers, and for every upload to minutes serve)
-    summary.md                 the minutes, written by Claude (with a Claude API key)
+    summary.md                 the minutes, written by Claude (when you ask for Claude)
     speakers.json              names you gave the speakers in minutes serve
     bookmarks.json             lines and moments you bookmarked in minutes serve, with your notes
 ```
 
-Files you add to a folder yourself are kept when you transcribe the recording again, but Claude writes a new `summary.md` over yours. Transcribing it again with speakers removes `speakers.json`, because the new run numbers the speakers differently. Bookmarks are kept; a bookmarked line that changed becomes a bookmark of that moment.
+Files you add to a folder yourself are kept when you transcribe the recording again, except that a transcription with Claude writes a new `summary.md` over yours. Transcribing it again with speakers removes `speakers.json`, because the new run numbers the speakers differently. Bookmarks are kept; a bookmarked line that changed becomes a bookmark of that moment.
 
 ## Setup
 
@@ -61,7 +61,7 @@ Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...). You can name them in `min
 
 ## Correction and minutes by Claude
 
-When `ANTHROPIC_API_KEY` is set, each transcription ends by sending the transcript to Claude (Claude Opus 5.5). Claude:
+Ask for it per recording: `minutes transcribe <recording> --claude`, or tick "Correct and summarise with Claude" when uploading in `minutes serve`. That transcription then ends by sending the transcript to Claude (Claude Opus 5.5). Claude:
 
 - corrects what the speech model misheard, such as technical terms, English words inside Chinese speech, names and numbers, and leaves the rest word for word. The speaker labels and times stay as they were. `transcript.json` keeps the text as the speech model heard it;
 - writes `summary.md` in the meeting's language: what was discussed, decisions, action items, open questions, and which parts it could not make out.
@@ -73,15 +73,15 @@ umask 077; mkdir -p ~/.config/minutes
 { printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:3280\nANTHROPIC_API_KEY='; sudo key-gate add minutes anthropic; } > ~/.config/minutes/key-gate.env
 ```
 
-`minutes serve` loads it with `EnvironmentFile=%h/.config/minutes/key-gate.env` in its systemd unit. For one command, load it in a subshell: `(set -a; . ~/.config/minutes/key-gate.env; minutes transcribe ...)`. Without key-gate, set `ANTHROPIC_API_KEY` to a key from the [Claude Console](https://console.anthropic.com) instead.
+`minutes serve` loads it with `EnvironmentFile=%h/.config/minutes/key-gate.env` in its systemd unit. For one command, load it in a subshell: `(set -a; . ~/.config/minutes/key-gate.env; minutes transcribe ... --claude)`. Without key-gate, set `ANTHROPIC_API_KEY` to a key from the [Claude Console](https://console.anthropic.com) instead.
 
-Without a key or pass, nothing is sent and the transcripts are as the speech model wrote them. If Claude fails, for example when key-gate refuses because NordVPN is off, the command prints why and the transcripts stay as the speech model wrote them; transcribe the recording again to retry.
+Having the key or pass set sends nothing by itself. Without one, `--claude` stops before transcribing, and the upload page does not offer Claude. If Claude fails, for example when key-gate refuses because NordVPN is off, the command prints why and the transcripts stay as the speech model wrote them; transcribe the recording again to retry.
 
 ## Use it from your other devices
 
 `minutes serve` starts a small web app on `http://127.0.0.1:3266` (`--port` to change it, `--model` as above). In it you can:
 
-- upload a recording from any device that reaches it, pick its language, and watch it get transcribed on this computer, with speaker labels (this needs the Hugging Face login above; without it the upload shows as failed, but its transcript is still there);
+- upload a recording from any device that reaches it, pick its language and whether Claude corrects it (above), and watch it get transcribed on this computer, with speaker labels (this needs the Hugging Face login above; without it the upload shows as failed, but its transcript is still there);
 - browse your meetings and read each one's transcript and speaker transcript, with its `summary.md` and its speakers' talk time beside them (in an Overview tab on narrow screens);
 - name a meeting's speakers with the pencil next to each. Give two speakers the same name to merge them, or clear a name to go back to `SPEAKER_xx`. The names show on the page, in downloads and in what Relay reads; `speaker_transcript.txt` keeps the numbers;
 - play a meeting's recording. In the speaker transcript, click a time to play from there; the line being played is highlighted;
@@ -104,7 +104,7 @@ Set `RELAY_ALLOWED_ORIGINS` for `minutes serve` to the Relay addresses that open
 
 ## Privacy
 
-Recordings are transcribed on your computer. The network is used to fetch the models and, with `minutes serve`, to carry uploads and transcripts between your devices and this computer. When `ANTHROPIC_API_KEY` is set, every transcript (the text, not the recording) is sent to Anthropic's API for correction and the summary; unset it to keep a meeting on this computer. When Minutes is added to Relay, the Relay agent can read transcripts and summaries, and sends what it reads to Relay's model provider.
+Recordings are transcribed on your computer. The network is used to fetch the models and, with `minutes serve`, to carry uploads and transcripts between your devices and this computer. A transcript (the text, not the recording) is sent to Anthropic's API only for a transcription you ask Claude for, with `--claude` or the box on the upload page. When Minutes is added to Relay, the Relay agent can read transcripts and summaries, and sends what it reads to Relay's model provider.
 
 ## Example
 

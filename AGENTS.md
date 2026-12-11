@@ -12,7 +12,7 @@ Minutes is a small command line tool: `minutes transcribe <recording>` writes tr
 - `src/minutes/audio.py`: decodes any recording to 16 kHz mono samples with ffmpeg.
 - `src/minutes/transcriber.py`: finds the speech with fsmn-vad and transcribes it in clips with Qwen3-ASR (default) or SenseVoice.
 - `src/minutes/diarizer.py`: pyannote and the patches it needs.
-- `src/minutes/claude.py`: the last step: Claude corrects the transcript and writes summary.md, when ANTHROPIC_API_KEY is set.
+- `src/minutes/claude.py`: the last step, only when a transcription asks for it (`--claude`, or the upload's Claude box): Claude corrects the transcript and writes summary.md.
 - `tests/test_minutes.py` and `tests/test_app.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`. `web/src/*.test.ts*` test the page's rules with `bun test`.
 
 ## Checks

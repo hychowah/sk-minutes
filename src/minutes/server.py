@@ -44,7 +44,8 @@ MANIFEST = {
         "Use meetings.list to see the meetings, newest first, with their status and which documents each has. "
         "Use meetings.read to read a meeting's transcript, speaker_transcript (who said what), summary or "
         "highlights, then present its returned presentation to open it in the page. Transcripts come from speech "
-        "recognition and can contain misheard words; summaries are written by hand. In speaker_transcript, speakers "
+        "recognition and can contain misheard words, fewer where Claude corrected them; summaries are written by "
+        "hand or, when asked for at upload, by Claude. In speaker_transcript, speakers "
         "carry the names the user gave them in the page, otherwise SPEAKER_00, SPEAKER_01... highlights lists the "
         "lines and moments the user bookmarked in the page, with their notes (empty when none); treat them as what "
         "the user found important when summarizing. Meetings are uploaded in the page."
@@ -138,7 +139,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/page.css":
             self._page("page.css", "text/css")
         elif path == "/api/meetings":
-            self._json(200, {"meetings": self.meetings.list()})
+            self._json(200, {"meetings": self.meetings.list(), "claude": self.meetings.claude})
         elif path == "/api/recording":
             self._file(self.meetings.recording(query.get("name", "")))
         elif path == "/api/meeting":
@@ -159,7 +160,13 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/meetings":
             if not self._from_page():
                 return self._json(403, {"error": "Uploads must come from the Minutes page."})
-            name = self.meetings.add(query.get("filename", ""), self.rfile, length, query.get("language", "auto"))
+            name = self.meetings.add(
+                query.get("filename", ""),
+                self.rfile,
+                length,
+                query.get("language", "auto"),
+                claude=query.get("claude") == "1",
+            )
             self._json(202, {"name": name})
         elif path == "/api/speakers":
             if not self._from_page():

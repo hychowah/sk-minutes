@@ -18,8 +18,8 @@ DEFAULT_RELAY_ORIGINS = "http://127.0.0.1:3250,http://localhost:3250,http://127.
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="minutes",
-        description="Transcribe meeting recordings locally. With ANTHROPIC_API_KEY set, Claude then corrects the "
-        "transcripts and writes summary.md.",
+        description="Transcribe meeting recordings locally. On request, Claude then corrects the transcripts and "
+        "writes summary.md.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     model = argparse.ArgumentParser(add_help=False)
@@ -47,6 +47,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Also write speaker_transcript.txt (needs a Hugging Face login, see README).",
     )
+    transcribe.add_argument(
+        "--claude",
+        action="store_true",
+        help="Then send the transcript to Claude to correct it and write summary.md (needs ANTHROPIC_API_KEY, "
+        "see README).",
+    )
     serve_parser = commands.add_parser(
         "serve",
         parents=[model],
@@ -68,13 +74,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             [origin.strip() for origin in origins if origin.strip()],
         )
         return 0
+    editor = editor_from_environment() if args.claude else None
+    if args.claude and editor is None:
+        parser.error("--claude needs ANTHROPIC_API_KEY (see README); nothing was transcribed.")
     folder = transcribe_recording(
         args.recording,
         meetings_dir,
         language=args.language,
         speakers=args.speakers,
         transcriber=MODELS[args.model](),
-        editor=editor_from_environment(),
+        editor=editor,
     )
     print(folder)
     return 0

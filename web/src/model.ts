@@ -41,6 +41,8 @@ export type Reader = Extract<Screen, { view: 'reader' }>;
 
 export interface Upload {
   language: string;
+  /** Whether the next upload asks Claude to correct its transcripts and write its summary. Off until chosen. */
+  claude: boolean;
   /** The recording being uploaded, or the last one that failed, or null. progress is null until the first report. */
   file: { name: string; size: number; progress: number | null; error: string | null } | null;
 }
@@ -48,6 +50,8 @@ export interface Upload {
 export interface State {
   /** null until the first listing. */
   meetings: MeetingEntry[] | null;
+  /** Whether an upload can ask for Claude; false until the first listing. */
+  claude: boolean;
   listError: string | null;
   screen: Screen;
   upload: Upload;
@@ -59,9 +63,10 @@ const TOAST_MS = 2000;
 
 let state: State = {
   meetings: null,
+  claude: false,
   listError: null,
   screen: { view: 'library' },
-  upload: { language: 'auto', file: null },
+  upload: { language: 'auto', claude: false, file: null },
   toast: null,
 };
 const listeners = new Set<() => void>();
@@ -117,8 +122,9 @@ export function start() {
 export async function refresh(): Promise<string | null> {
   clearTimeout(pollTimer);
   let next: MeetingEntry[];
+  let claude: boolean;
   try {
-    next = await api.list();
+    ({ meetings: next, claude } = await api.list());
   } catch (error) {
     if (!state.meetings) set({ listError: message(error) });
     poll();
@@ -126,7 +132,7 @@ export async function refresh(): Promise<string | null> {
   }
   const screen = reader();
   const before = screen && state.meetings?.find(m => m.name === screen.name);
-  set({ meetings: next, listError: null });
+  set({ meetings: next, claude, listError: null });
   const after = screen && next.find(m => m.name === screen.name);
   if (screen && before && after && (after.status !== before.status || `${after.documents}` !== `${before.documents}`)) {
     const document = screen.document && after.documents.includes(screen.document) ? screen.document : opening(after);
@@ -276,6 +282,10 @@ export function setLanguage(language: string) {
   set({ upload: { ...state.upload, language } });
 }
 
+export function setClaude(claude: boolean) {
+  set({ upload: { ...state.upload, claude } });
+}
+
 /** Uploads a recording, unless one is uploading, and opens its meeting once it is listed. */
 export async function upload(recording: File) {
   if (state.upload.file && !state.upload.file.error) return;
@@ -285,7 +295,8 @@ export async function upload(recording: File) {
   set({ upload: { ...state.upload, file } });
   let name: string;
   try {
-    name = await api.upload(recording, state.upload.language, progress => update({ progress }));
+    const claude = state.claude && state.upload.claude;
+    name = await api.upload(recording, state.upload.language, claude, progress => update({ progress }));
   } catch (error) {
     return update({ error: message(error) });
   }

@@ -51,8 +51,8 @@ class Meetings:
     speech and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber, diarizer and editor are pickled into that process. Speaker labels need the Hugging Face login
-    described in the README. With an editor (minutes.claude), Claude then corrects the transcripts and writes the
-    summary.
+    described in the README. With an editor (minutes.claude), an upload that asks for Claude then has it correct
+    the transcripts and write the summary; other uploads send nothing.
     Names passed to read(), meeting(), recording(), name_speaker(), bookmark(), note() and unbookmark() come from
     untrusted requests: _folder() looks them up among the folders, never joining them into a path.
     A bookmark is a second of the recording with a note: a moment, or a line of the speaker transcript (stored with
@@ -83,9 +83,14 @@ class Meetings:
         # Serialises read-modify-write of the files the page changes in a meeting folder.
         self._write_lock = threading.Lock()
         self._jobs: dict[str, dict[str, str]] = {}
-        self._queue: queue.Queue[tuple[str, Path, str]] = queue.Queue()
+        self._queue: queue.Queue[tuple[str, Path, str, bool]] = queue.Queue()
         root.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._work, name="transcribe", daemon=True).start()
+
+    @property
+    def claude(self) -> bool:
+        """Whether an upload can ask for Claude: whether this server was given an editor."""
+        return self._editor is not None
 
     def list(self) -> list[dict]:
         """Every meeting, newest first: {name, status, error?, documents, modified}. documents are what read() can
@@ -207,11 +212,14 @@ class Meetings:
                     names.pop(id_, None)
             _write_json(folder / SPEAKER_NAMES_FILE, names)
 
-    def add(self, filename: str, body: BinaryIO, length: int, language: str) -> str:
-        """Store an uploaded recording of `length` bytes as a new meeting and queue it for transcription.
-        Returns the meeting name: the file's name without its suffix, with -2, -3... when that name is taken."""
+    def add(self, filename: str, body: BinaryIO, length: int, language: str, claude: bool = False) -> str:
+        """Store an uploaded recording of `length` bytes as a new meeting and queue it for transcription, with Claude's
+        corrections and summary when `claude`. Returns the meeting name: the file's name without its suffix, with -2,
+        -3... when that name is taken."""
         if language not in LANGUAGES:
             raise MeetingError(f"Unknown language {language!r}. Use one of: {', '.join(LANGUAGES)}.")
+        if claude and not self.claude:
+            raise MeetingError("Claude is not set up on this computer, so it cannot correct this recording.")
         if length <= 0:
             raise MeetingError("The recording is empty.")
         stem, suffix = _name_parts(filename)
@@ -246,7 +254,7 @@ class Meetings:
             raise
         with self._lock:
             self._jobs[name] = {"status": "queued"}
-        self._queue.put((name, recording, language))
+        self._queue.put((name, recording, language, claude))
         return name
 
     def recording(self, name: str) -> Path:
@@ -269,7 +277,7 @@ class Meetings:
 
     def _work(self) -> None:
         while True:
-            name, recording, language = self._queue.get()
+            name, recording, language, claude = self._queue.get()
             with self._lock:
                 self._jobs[name] = {"status": "transcribing"}
             try:
@@ -283,7 +291,7 @@ class Meetings:
                         speakers=True,
                         transcriber=self._transcriber,
                         diarizer=self._diarizer,
-                        editor=self._editor,
+                        editor=self._editor if claude else None,
                     ).result()
             except Exception as exc:  # noqa: BLE001 - one bad recording must not stop the queue
                 traceback.print_exc()

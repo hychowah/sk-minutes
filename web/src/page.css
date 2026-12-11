@@ -108,6 +108,9 @@ main > section { flex: 1; min-height: 0; display: flex; flex-direction: column; 
 #languages label:has(input:checked) { background: var(--accent); color: var(--on-accent); }
 #languages label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 #languages input { position: absolute; opacity: 0; width: 0; height: 0; }
+#claude { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; cursor: pointer; }
+#claude input { margin: 2px 0 0; accent-color: var(--accent); }
+#claude .note { display: block; font-size: 12px; }
 #queue { border-top: 2px solid var(--line); padding-top: 16px; display: grid; gap: 12px; }
 #queue-item { background: var(--surface); padding: 16px; display: grid; gap: 8px; }
 #queue-item .top { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }

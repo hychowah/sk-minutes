@@ -37,6 +37,11 @@ class BrokenDiarizer:
         raise RuntimeError("no Hugging Face login")
 
 
+class FakeEditor:
+    def edit(self, meeting, lines):
+        return [], f"# {meeting}"
+
+
 class BrokenTranscriber:
     def transcribe(self, audio, language):
         raise RuntimeError("model exploded")
@@ -82,6 +87,22 @@ def test_upload_is_transcribed_and_readable(tmp_path, audio):
     assert meetings.read(name, "transcript") == "said in yue"
     assert meetings.read(name, "speaker_transcript") == "[SPEAKER_00 | 00:00:00 -> 00:00:00]\nsaid in yue"
     assert (tmp_path / "standup" / "standup.mp3").read_bytes() == audio
+
+
+def test_only_uploads_that_ask_for_claude_send_their_transcript(tmp_path, audio):
+    meetings = Meetings(tmp_path / "with", FakeTranscriber(), FakeDiarizer(), FakeEditor())
+    without = Meetings(tmp_path / "without", FakeTranscriber(), FakeDiarizer())
+
+    asked = meetings.add("asked.mp3", io.BytesIO(audio), len(audio), "zh", claude=True)
+    plain = add(meetings, "plain.mp3", audio)
+
+    assert "summary" in wait_for(meetings, asked, "ready")["documents"]
+    assert meetings.read(asked, "summary") == "# asked\n"
+    assert "summary" not in wait_for(meetings, plain, "ready")["documents"]
+    assert (meetings.claude, without.claude) == (True, False)
+    with pytest.raises(MeetingError, match="Claude is not set up"):
+        without.add("x.mp3", io.BytesIO(audio), len(audio), "zh", claude=True)
+    assert not list((tmp_path / "without").iterdir())
 
 
 def test_taken_and_hostile_names_get_their_own_folders(tmp_path, audio):
@@ -250,6 +271,8 @@ def test_server_guards(server):
     assert request(upload, b"x")[0] == 403
     assert request(upload, b"x", {"X-Minutes": "1", "Origin": "null"})[0] == 403
     assert request(upload, b"x", {"X-Minutes": "1", "Origin": "http://evil.example"})[0] == 403
+    assert request(upload + "&claude=1", b"x", {"X-Minutes": "1"})[0] == 400  # this server has no Claude key
+    assert json.loads(request(server + "/api/meetings")[2])["claude"] is False
     rename = server + "/api/speakers?name=a&speaker=SPEAKER_00&to=Leo"
     assert request(rename, b"")[0] == 403
     assert request(rename, b"", {"X-Minutes": "1", "Origin": "http://evil.example"})[0] == 403
