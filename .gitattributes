@@ -1,0 +1,2 @@
+# Built from web/ by bun run build: review web/src instead.
+src/minutes/page/page.js -diff linguist-generated

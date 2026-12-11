@@ -51,8 +51,8 @@ class Meetings:
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber and diarizer are pickled into that process. Speaker labels need the Hugging Face login described
     in the README.
-    Names passed to read(), recording(), name_speaker(), highlights(), bookmark() and unbookmark() come from untrusted
-    requests: _folder() looks them up among the folders, never joining them into a path.
+    Names passed to read(), meeting(), recording(), name_speaker(), bookmark(), note() and unbookmark() come from
+    untrusted requests: _folder() looks them up among the folders, never joining them into a path.
     A bookmark is a second of the recording with a note: a moment, or a line of the speaker transcript (stored with
     its speaker id, because about one line in six starts in the same second as another). Its speaker and line are
     looked up when it is read, so speaker names carry over; after a new speaker transcript a line bookmark that no
@@ -110,7 +110,8 @@ class Meetings:
             raise MeetingError(f"Unknown document {document!r}. Use one of: {', '.join(DOCUMENTS)}.")
         folder = self._folder(name)
         if document == "highlights":
-            return "\n\n".join(_highlight_text(highlight) for highlight in _highlights(folder))
+            highlights = _highlights(folder, *_turns_and_names(folder))
+            return "\n\n".join(_highlight_text(highlight) for highlight, _ in highlights)
         file = folder / _FILES[document]
         if not file.is_file():
             raise MeetingError(f"{name} has no {document.replace('_', ' ')} yet.")
@@ -120,12 +121,32 @@ class Meetings:
             text = SPEAKER_HEADER.sub(lambda match: f"[{names.get(match[1], match[1])} | ", text)
         return text
 
-    def highlights(self, name: str) -> list[dict]:
-        """The meeting's bookmarks in time order as {key, at, speaker, line, note, starred}. key names the bookmark for
-        note() and unbookmark(). speaker (its given name) and line are those of the bookmarked line, or for a moment of
-        the line running at that second (empty in a silence or without a speaker transcript). starred is true for a
-        bookmarked line, which is the line of that speaker starting at that second."""
-        return _highlights(self._folder(name))
+    def meeting(self, name: str) -> dict:
+        """What the page shows of a meeting: {transcript, summary, turns, highlights}. transcript and summary are the
+        files' text, or None. turns are the speaker transcript's lines in order as {speaker, start, end, text, bookmark}:
+        speaker by the name given with name_speaker(), times in whole seconds, bookmark the key of that line's bookmark
+        or None. highlights are the bookmarks in time order as {key, at, speaker, line, note}: key names the bookmark
+        for note() and unbookmark(); speaker and line are those of the bookmarked line, or for a moment of the line
+        running at that second (empty in a silence or without a speaker transcript)."""
+        folder = self._folder(name)
+        turns, names = _turns_and_names(folder)
+        highlights = _highlights(folder, turns, names)
+        bookmarks = {line: highlight["key"] for highlight, line in highlights if line is not None}
+        texts = {
+            document: file.read_text(encoding="utf-8") if (file := folder / _FILES[document]).is_file() else None
+            for document in ("transcript", "summary")
+        }
+        shown = [
+            {
+                "speaker": names.get(id_, id_),
+                "start": start,
+                "end": end,
+                "text": text,
+                "bookmark": bookmarks.get(index),
+            }
+            for index, (id_, start, end, text) in enumerate(turns)
+        ]
+        return {**texts, "turns": shown, "highlights": [highlight for highlight, _ in highlights]}
 
     def bookmark(self, name: str, at: int, speaker: str = "") -> None:
         """Bookmark second `at` of the recording: the line that `speaker` (as shown) starts then, or without a speaker
@@ -144,7 +165,7 @@ class Meetings:
                 _write_json(folder / _BOOKMARKS_FILE, marks)
 
     def note(self, name: str, key: str, note: str) -> None:
-        """Set the note of the bookmark `key` (from highlights()); a blank note clears it."""
+        """Set the note of the bookmark `key` (from meeting()); a blank note clears it."""
         folder = self._folder(name)
         with self._write_lock:
             marks = _read_json(folder / _BOOKMARKS_FILE, [])
@@ -155,7 +176,7 @@ class Meetings:
             _write_json(folder / _BOOKMARKS_FILE, marks)
 
     def unbookmark(self, name: str, key: str) -> None:
-        """Remove the bookmark `key` (from highlights()), if it is still there."""
+        """Remove the bookmark `key` (from meeting()), if it is still there."""
         folder = self._folder(name)
         with self._write_lock:
             marks = _read_json(folder / _BOOKMARKS_FILE, [])
@@ -269,23 +290,26 @@ class Meetings:
                     del self._jobs[name]
 
 
-def _highlights(folder: Path) -> list[dict]:
-    turns, names = _turns_and_names(folder)
+def _highlights(
+    folder: Path, turns: list[tuple[str, int, int, str]], names: dict[str, str]
+) -> list[tuple[dict, int | None]]:
+    """The bookmarks as meeting() describes them, each with the index in `turns` of the line it bookmarks, given the
+    folder's turns and names from _turns_and_names(). That is the line its speaker starts at its second, or None: for a
+    moment (stored with no speaker), or a line that is gone."""
     highlights = []
     for mark in _read_json(folder / _BOOKMARKS_FILE, []):
         at = mark["at"]
-        turn = next((t for t in turns if t[1] == at and t[0] == mark["speaker"]), None) if mark["speaker"] else None
-        starred = turn is not None
-        if not starred:
-            # The latest started line still running, as follow() in page.js marks the line being played. Written end
-            # times are cut to the second, so a line runs until a second past its end.
+        line = next((i for i, t in enumerate(turns) if t[1] == at and t[0] == mark["speaker"]), None)
+        turn = None if line is None else turns[line]
+        if turn is None:
+            # The latest started line still running, as turnAt() in web/src/turns.ts marks the line being played.
+            # Written end times are cut to the second, so a line runs until a second past its end.
             for candidate in turns:
                 if candidate[1] <= at < candidate[2] + 1 and (turn is None or candidate[1] >= turn[1]):
                     turn = candidate
-        speaker, line = (names.get(turn[0], turn[0]), turn[3]) if turn else ("", "")
-        highlights.append(
-            {"key": _key(mark), "at": at, "speaker": speaker, "line": line, "note": mark["note"], "starred": starred}
-        )
+        speaker, text = (names.get(turn[0], turn[0]), turn[3]) if turn else ("", "")
+        highlight = {"key": _key(mark), "at": at, "speaker": speaker, "line": text, "note": mark["note"]}
+        highlights.append((highlight, line))
     return highlights
 
 

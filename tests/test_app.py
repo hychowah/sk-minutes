@@ -152,12 +152,18 @@ def test_bookmarks_find_their_line_and_keep_the_meeting_date(tmp_path):
     meetings.bookmark("standup", 50)
     with pytest.raises(MeetingError):
         meetings.bookmark("standup", 31, "Leo")
-    highlights = meetings.highlights("standup")
-    assert [(h["at"], h["speaker"], h["line"], h["starred"]) for h in highlights] == [
-        (31, "SPEAKER_01", "first", False),
-        (34, "Leo", "aside", True),
-        (34, "SPEAKER_02", "same second", False),
-        (50, "", "", False),
+    meeting = meetings.meeting("standup")
+    highlights = meeting["highlights"]
+    assert [(h["at"], h["speaker"], h["line"]) for h in highlights] == [
+        (31, "SPEAKER_01", "first"),
+        (34, "Leo", "aside"),
+        (34, "SPEAKER_02", "same second"),
+        (50, "", ""),
+    ]
+    assert [(t["speaker"], t["start"], t["bookmark"]) for t in meeting["turns"]] == [
+        ("SPEAKER_01", 29, None),
+        ("Leo", 34, highlights[1]["key"]),
+        ("SPEAKER_02", 34, None),
     ]
     meetings.note("standup", highlights[1]["key"], " decision\n here ")
     meetings.unbookmark("standup", highlights[0]["key"])
@@ -167,11 +173,13 @@ def test_bookmarks_find_their_line_and_keep_the_meeting_date(tmp_path):
     # Transcribed again, the starred line is gone: the bookmark becomes the moment, with the line running then.
     transcript = folder / "speaker_transcript.txt"
     transcript.write_text(transcript.read_text(encoding="utf-8").replace("SPEAKER_00", "SPEAKER_05"), encoding="utf-8")
-    moved = meetings.highlights("standup")[0]
-    assert (moved["speaker"], moved["line"], moved["starred"]) == ("SPEAKER_02", "same second", False)
-    assert meetings.highlights("plain") == [] and meetings.read("plain", "highlights") == ""
+    moved = meetings.meeting("standup")
+    assert (moved["highlights"][0]["speaker"], moved["highlights"][0]["line"]) == ("SPEAKER_02", "same second")
+    assert [turn["bookmark"] for turn in moved["turns"]] == [None, None, None]
+    assert meetings.meeting("plain") == {"transcript": None, "summary": None, "turns": [], "highlights": []}
+    assert meetings.read("plain", "highlights") == ""
     with pytest.raises(MeetingError):
-        meetings.highlights("../standup")
+        meetings.meeting("../standup")
 
 
 def test_recording_is_the_file_named_after_its_meeting(tmp_path):
@@ -254,6 +262,12 @@ def test_server_guards(server):
     assert request(server + "/_relay/view?token=t&parentOrigin=http://evil.example")[0] == 403
     status, headers, _ = request(server + f"/_relay/view?token=t&parentOrigin={RELAY}")
     assert status == 200 and f"frame-ancestors {RELAY}" in headers["Content-Security-Policy"]
+    status, headers, _ = request(server + "/")
+    assert status == 200 and "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    # The built page ships in the package.
+    for file, kind in [("page.js", "text/javascript"), ("page.css", "text/css")]:
+        status, headers, body = request(f"{server}/{file}")
+        assert (status, headers["Content-Type"]) == (200, f"{kind}; charset=utf-8") and body
 
 
 def test_upload_then_read_through_page_api_and_relay(server, audio):
@@ -281,7 +295,8 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     status, _, body = request(server + "/api/read?name=team%20sync&document=transcript")
     assert json.loads(body) == {"text": "said in zh"}
     rename = server + "/api/speakers?name=team%20sync&speaker=SPEAKER_00&to=Leo"
-    assert request(rename, b"", {"X-Minutes": "1", "Origin": origin})[0] == 200
+    status, _, body = request(rename, b"", {"X-Minutes": "1", "Origin": origin})
+    assert status == 200 and json.loads(body)["turns"][0]["speaker"] == "Leo"
     named = call("meetings.read", {"name": "team sync", "document": "speaker_transcript"})["result"]["data"]["text"]
     assert named.startswith("[Leo | ")
     status, _, body = request(server + "/api/read?name=team%20sync&document=speaker_transcript")
@@ -289,11 +304,15 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     page = {"X-Minutes": "1", "Origin": origin}
     status, _, body = request(server + "/api/highlights?name=team%20sync&at=0&speaker=Leo", b"", page)
     key = json.loads(body)["highlights"][0]["key"]
+    status, _, body = request(server + "/api/meeting?name=team%20sync")
+    meeting = json.loads(body)
+    assert (meeting["transcript"], meeting["summary"]) == ("said in zh", None)
+    assert meeting["turns"] == [{"speaker": "Leo", "start": 0, "end": 1, "text": "said in zh", "bookmark": key}]
     assert request(server + f"/api/highlights?name=team%20sync&key={key}&note=ship%20it", None, page, "PATCH")[0] == 200
     highlights = call("meetings.read", {"name": "team sync", "document": "highlights"})["result"]["data"]["text"]
     assert highlights == "00:00:00 · Leo\nsaid in zh\nNote: ship it"
     status, _, body = request(server + f"/api/highlights?name=team%20sync&key={key}", None, page, "DELETE")
-    assert json.loads(body) == {"highlights": []}
+    assert json.loads(body)["highlights"] == []
 
     recording = server + "/api/recording?name=team%20sync"
     status, headers, body = request(recording)

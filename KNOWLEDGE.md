@@ -15,6 +15,11 @@ Non-obvious constraints and open issues. Remove an entry when it stops being tru
 - pyannote 3.x predates huggingface_hub 1.x, torch 2.6 and torchaudio 2.9. `diarizer._patch_for_pyannote` restores the APIs it still calls. After upgrading any of these, run one real `--speakers` job.
 - The pipeline is gated. Without a Hugging Face login and accepted terms, `Pipeline.from_pretrained` returns None instead of raising.
 
+## Page
+
+- The built page in `src/minutes/page/` is committed, so `pip install .` and the service need no Bun. CI rebuilds it from `web/` and fails when it differs. On a merge conflict in it, rebuild instead of merging the minified file.
+- A rebuilt page shows on the next load, because the server reads the page files on every request, but a change to the Python shows only after `minutes serve` restarts. After a change to both, restart it: until then the new page calls an API the old process does not have.
+
 ## Install
 
 - On Linux, pip installs the CUDA build of torch, several GB. CI installs CPU wheels first because the tests use fake models.

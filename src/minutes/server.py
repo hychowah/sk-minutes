@@ -22,7 +22,7 @@ from minutes.meetings import DOCUMENTS, MeetingError, Meetings
 
 MAX_CALL_BYTES = 64 * 1024
 _IP_HOST = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)(:\d+)?$", re.IGNORECASE)
-_PAGE_DIR = Path(__file__).parent
+_PAGE_DIR = Path(__file__).parent / "page"  # Built from web/ (see AGENTS.md); never edited by hand.
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 # A fixed table rather than mimetypes, whose answer depends on the machine (Python 3.11 alone does not know .m4a).
 _MEDIA_TYPES = {
@@ -127,20 +127,22 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get(self, path: str, query: dict[str, str]) -> None:
         if path == "/":
-            self._page("page.html", "text/html", "frame-ancestors 'none'")
+            self._page("index.html", "text/html", "frame-ancestors 'none'")
         elif path == "/_relay/view":
             parent = query.get("parentOrigin")
             if parent not in self.relay_origins or not query.get("token"):
                 return self._json(403, {"error": "This Relay parent is not configured."})
-            self._page("page.html", "text/html", f"script-src 'self' {parent}; frame-ancestors {parent}")
+            self._page("index.html", "text/html", f"script-src 'self' {parent}; frame-ancestors {parent}")
         elif path == "/page.js":
             self._page("page.js", "text/javascript")
+        elif path == "/page.css":
+            self._page("page.css", "text/css")
         elif path == "/api/meetings":
             self._json(200, {"meetings": self.meetings.list()})
         elif path == "/api/recording":
             self._file(self.meetings.recording(query.get("name", "")))
-        elif path == "/api/highlights":
-            self._json(200, {"highlights": self.meetings.highlights(query.get("name", ""))})
+        elif path == "/api/meeting":
+            self._json(200, self.meetings.meeting(query.get("name", "")))
         elif path == "/api/read":
             self._json(200, {"text": self.meetings.read(query.get("name", ""), query.get("document", ""))})
         elif path == "/_relay/manifest":
@@ -163,7 +165,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._from_page():
                 return self._json(403, {"error": "Speaker names must come from the Minutes page."})
             self.meetings.name_speaker(query.get("name", ""), query.get("speaker", ""), query.get("to", ""))
-            self._json(200, {})
+            self._json(200, self.meetings.meeting(query.get("name", "")))
         elif path == "/api/highlights":
             if not self._from_page():
                 return self._json(403, {"error": "Bookmarks must come from the Minutes page."})
@@ -171,7 +173,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not at.isdecimal():
                 raise MeetingError("Bookmarks need a time in whole seconds.")
             self.meetings.bookmark(query.get("name", ""), int(at), query.get("speaker", ""))
-            self._json(200, {"highlights": self.meetings.highlights(query.get("name", ""))})
+            self._json(200, self.meetings.meeting(query.get("name", "")))
         elif path == "/_relay/call":
             if "Origin" in self.headers:
                 return self._json(403, {"error": "Relay calls come from the Relay service, not a web page."})
@@ -188,7 +190,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "Not found."})
 
     def _change(self, path: str, query: dict[str, str]) -> None:
-        """PATCH /api/highlights sets a bookmark's note; DELETE removes the bookmark."""
+        """PATCH /api/highlights sets a bookmark's note; DELETE removes the bookmark. Both answer with the meeting."""
         if path != "/api/highlights":
             return self._json(404, {"error": "Not found."})
         if not self._from_page():
@@ -198,7 +200,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.meetings.note(name, key, query.get("note", ""))
         else:
             self.meetings.unbookmark(name, key)
-        self._json(200, {"highlights": self.meetings.highlights(name)})
+        self._json(200, self.meetings.meeting(name))
 
     def _from_page(self) -> bool:
         """Whether a request that changes the meetings folder comes from this server's own page (see the module

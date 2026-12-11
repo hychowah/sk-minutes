@@ -74,7 +74,7 @@ def _speaker_transcript(audio: np.ndarray, turns, transcriber, language: str) ->
         start, end = _clip_bounds(turn.start, turn.end, total_seconds)
         text, _ = transcriber.transcribe(audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)], language)
         if text.strip():
-            # SPEAKER_HEADER and speaker_turns below, and parseTurns in page.js, parse this header.
+            # SPEAKER_HEADER and speaker_turns below parse this header.
             blocks.append(f"[{turn.speaker} | {timestamp(turn.start)} -> {timestamp(turn.end)}]\n{text.strip()}")
     return "\n\n".join(blocks)
 

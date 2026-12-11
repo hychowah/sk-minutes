@@ -1,0 +1,19 @@
+{
+  "name": "minutes-page",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "build": "tsc && bun build src/page.tsx --production --outfile ../src/minutes/page/page.js --banner '// Built from web/ by bun run build; do not edit.' && cp src/index.html src/page.css ../src/minutes/page/"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2"
+  }
+}

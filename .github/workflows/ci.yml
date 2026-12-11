@@ -29,3 +29,25 @@ jobs:
       - run: ruff format --check .
 
       - run: pytest
+
+  page:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Bun version is web/package.json's packageManager, so the build matches the committed page.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: web/package.json
+
+      - run: bun install --frozen-lockfile
+
+      - run: bun test
+
+      - run: bun run build
+
+      # The committed page must be what web/ builds.
+      - run: git diff --exit-code -- ../src/minutes/page

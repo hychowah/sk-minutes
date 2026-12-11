@@ -6,17 +6,19 @@ Minutes is a small command line tool: `minutes transcribe <recording>` writes tr
 
 - `src/minutes/cli.py`: the command.
 - `src/minutes/meetings.py`: the meetings folder for the web app: lists and reads meetings, finds their recordings, keeps the speaker names and bookmarks given in the page, stores uploads and transcribes them one at a time.
-- `src/minutes/server.py`: `minutes serve`, the web app and the Relay app protocol (v2), with its security rules. `page.html` and `page.js` are its page.
+- `src/minutes/server.py`: `minutes serve`, the web app's API and the Relay app protocol (v2), with its security rules. It serves the page from `src/minutes/page/`, which `bun run build` writes from `web/`: commit it with its source and never edit it by hand.
+- `web/src`: the page, in React and TypeScript. `model.ts` holds its state and every action, the components in `views/` only draw that state and call the actions, `api.ts` is the only code that calls the server, `player.ts` owns the `<audio>` element and `relay.ts` the Relay bridge.
 - `src/minutes/pipeline.py`: writes the meeting folder and builds the speaker transcript, and reads it back as turns.
 - `src/minutes/audio.py`: decodes any recording to 16 kHz mono samples with ffmpeg.
 - `src/minutes/transcriber.py`: SenseVoice through FunASR.
 - `src/minutes/diarizer.py`: pyannote and the patches it needs.
-- `tests/test_minutes.py` and `tests/test_app.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`.
+- `tests/test_minutes.py` and `tests/test_app.py`: fast tests with fake models. `tests/test_real_audio.py` runs the real model with `pytest -m integration`. `web/src/*.test.ts*` test the page's rules with `bun test`.
 
 ## Checks
 
 ```bash
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest
+(cd web && bun install --frozen-lockfile && bun test && bun run build)  # after changing web/, with the Bun in web/package.json
 ```
 
 ## Rules
