@@ -41,7 +41,8 @@ export type Reader = Extract<Screen, { view: 'reader' }>;
 
 export interface Upload {
   language: string;
-  /** Whether the next upload asks Claude to correct its transcripts and write its summary. Off until chosen. */
+  /** Whether the next upload asks Claude to correct its transcripts and write its summary. Off until chosen, and
+   * off again after each upload, so every recording needs its own tick; a failed upload keeps it for the retry. */
   claude: boolean;
   /** The recording being uploaded, or the last one that failed, or null. progress is null until the first report. */
   file: { name: string; size: number; progress: number | null; error: string | null } | null;
@@ -300,7 +301,7 @@ export async function upload(recording: File) {
   } catch (error) {
     return update({ error: message(error) });
   }
-  set({ upload: { ...state.upload, file: null } });
+  set({ upload: { ...state.upload, claude: false, file: null } });
   await refresh();
   if (state.meetings?.some(m => m.name === name)) await open(name, null);
 }

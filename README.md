@@ -61,7 +61,7 @@ Speakers are numbered (`SPEAKER_00`, `SPEAKER_01`...). You can name them in `min
 
 ## Correction and minutes by Claude
 
-Ask for it per recording: `minutes transcribe <recording> --claude`, or tick "Correct and summarise with Claude" when uploading in `minutes serve`. That transcription then ends by sending the transcript to Claude (Claude Opus 5.5). Claude:
+Ask for it per recording: `minutes transcribe <recording> --claude`, or tick "Correct and summarise with Claude" for each upload in `minutes serve`. That transcription then ends by sending the transcript to Claude (Claude Opus 5.5). Claude:
 
 - corrects what the speech model misheard, such as technical terms, English words inside Chinese speech, names and numbers, and leaves the rest word for word. The speaker labels and times stay as they were. `transcript.json` keeps the text as the speech model heard it;
 - writes `summary.md` in the meeting's language: what was discussed, decisions, action items, open questions, and which parts it could not make out.
