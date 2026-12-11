@@ -31,8 +31,9 @@ Simplified characters.
 Chinese for a meeting held in Mandarin or Cantonese). Start with a level-1 heading naming the meeting. Cover what was \
 discussed, the decisions, the action items with owner and deadline where they were said, and the open questions. End \
 with a short section on how far the minutes can be trusted: passages too garbled to follow, and names or numbers that \
-are uncertain. Speakers appear as SPEAKER_xx; use a name only where the meeting makes clear who that speaker is. \
-Include only what was said."""
+are uncertain. Readers see the transcript without line numbers, so point to a passage by its speaker and start time. \
+Speakers appear as SPEAKER_xx; use a name only where the meeting makes clear who that speaker is. Include only what \
+was said."""
 
 _SCHEMA = {
     "type": "object",
