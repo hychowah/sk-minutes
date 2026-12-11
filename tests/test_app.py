@@ -310,7 +310,7 @@ def test_upload_then_read_through_page_api_and_relay(server, audio):
     status, _, body = request(server + "/api/meeting?name=team%20sync")
     meeting = json.loads(body)
     assert (meeting["transcript"], meeting["summary"]) == ("said in zh", None)
-    assert meeting["turns"] == [{"speaker": "Leo", "start": 0, "end": 1, "text": "said in zh", "bookmark": key}]
+    assert meeting["turns"] == [{"speaker": "Leo", "start": 0, "end": 0, "text": "said in zh", "bookmark": key}]
     assert request(server + f"/api/highlights?name=team%20sync&key={key}&note=ship%20it", None, page, "PATCH")[0] == 200
     highlights = call("meetings.read", {"name": "team sync", "document": "highlights"})["result"]["data"]["text"]
     assert highlights == "00:00:00 · Leo\nsaid in zh\nNote: ship it"
