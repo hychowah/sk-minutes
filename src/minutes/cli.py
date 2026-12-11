@@ -45,13 +45,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     transcribe.add_argument(
         "--speakers",
         action="store_true",
-        help="Also write speaker_transcript.txt (needs a Hugging Face login, see README).",
+        help="Also write speaker_transcript.txt (needs a Hugging Face login, see docs/setup.md).",
     )
     transcribe.add_argument(
         "--claude",
         action="store_true",
         help="Then send the transcript to Claude to correct it and write summary.md (needs ANTHROPIC_API_KEY, "
-        "see README).",
+        "see docs/setup.md).",
     )
     serve_parser = commands.add_parser(
         "serve",
@@ -76,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     editor = editor_from_environment() if args.claude else None
     if args.claude and editor is None:
-        parser.error("--claude needs ANTHROPIC_API_KEY (see README); nothing was transcribed.")
+        parser.error("--claude needs ANTHROPIC_API_KEY (see docs/setup.md); nothing was transcribed.")
     folder = transcribe_recording(
         args.recording,
         meetings_dir,

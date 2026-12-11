@@ -46,12 +46,12 @@ class MeetingError(Exception):
 
 
 class Meetings:
-    """The meetings folder (one folder per recording, see README). Lists and reads meetings and adds uploaded
+    """The meetings folder (one folder per recording, see docs/usage.md). Lists and reads meetings and adds uploaded
     recordings. Uploads are transcribed, with speaker labels, one at a time, each in a fresh process that loads the
     speech and pyannote models and exits when the job ends. Keeping the models loaded would hold about 2 GB of RAM
     while idle (PyTorch and CUDA keep it even with the weights on the GPU), so each job pays the model loading instead.
     The transcriber, diarizer and editor are pickled into that process. Speaker labels need the Hugging Face login
-    described in the README. With an editor (minutes.claude), an upload that asks for Claude then has it correct
+    described in docs/setup.md. With an editor (minutes.claude), an upload that asks for Claude then has it correct
     the transcripts and write the summary; other uploads send nothing.
     Names passed to read(), meeting(), recording(), name_speaker(), bookmark(), note() and unbookmark() come from
     untrusted requests: _folder() looks them up among the folders, never joining them into a path.
