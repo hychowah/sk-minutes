@@ -21,6 +21,7 @@ Non-obvious constraints and open issues. Remove an entry when it stops being tru
 
 - Claude returns its corrections as edits (line, text found in it, replacement), not rewritten text, so it cannot drop or tidy what it leaves alone, and a long meeting's answer stays short. `pipeline._corrected` makes each edit on the words it touches, which merge into one word spanning their times, so `transcript.txt` and the speaker transcript come out of the same corrected words and keep their speakers and times. A line is a speaker block (or a clip without speakers), because Claude needs to know who speaks to correct and summarise.
 - `claude.ClaudeEditor` streams, because a long meeting's answer can outlast a plain request, and sends `fallbacks="default"` (beta `server-side-fallback-2026-07-01`): a request Claude Opus 5.5's safety classifiers decline is run again on the model Anthropic picks, in the same request. A mid-answer fallback continues the text in a new block, so the answer is all text blocks joined.
+- On the public sample, two runs at effort high made 23 and 11 corrections. Every one was right and none added words, but which ones it makes varies from run to run. If corrections look sparse on real meetings, try `claude.EFFORT` = "xhigh" before changing the prompt.
 - The client is made in the job's own process, not in `ClaudeEditor.__init__`, because `Meetings` pickles the editor into a spawned process.
 
 ## pyannote
