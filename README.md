@@ -29,7 +29,7 @@ Each recording gets its own folder:
 
 ## Privacy
 
-Recordings are transcribed on your computer. A transcript (never the recording) goes to Anthropic only when you ask for Claude, and nothing is sent otherwise. [Details](docs/usage.md#privacy).
+Recordings are transcribed on your computer. A transcript (never the recording) goes to Anthropic only when you ask for Claude. [Details](docs/usage.md#privacy).
 
 ## Docs
 
