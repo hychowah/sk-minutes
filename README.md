@@ -66,7 +66,16 @@ When `ANTHROPIC_API_KEY` is set, each transcription ends by sending the transcri
 - corrects what the speech model misheard, such as technical terms, English words inside Chinese speech, names and numbers, and leaves the rest word for word. The speaker labels and times stay as they were. `transcript.json` keeps the text as the speech model heard it;
 - writes `summary.md` in the meeting's language: what was discussed, decisions, action items, open questions, and which parts it could not make out.
 
-Get a key from the [Claude Console](https://console.anthropic.com) and set it where Minutes runs, for `minutes serve` in the server's environment. Without a key, nothing is sent and the transcripts are as the speech model wrote them. If Claude fails, for example with no network, the command prints why and the transcripts stay as the speech model wrote them; transcribe the recording again to retry.
+Minutes does not need the key itself. On this computer it reaches Claude through key-gate (a separate project, serving on `127.0.0.1:3280`), which holds the key and gives Minutes a pass instead. Keep the pass in a file only you can read, made once with:
+
+```bash
+umask 077; mkdir -p ~/.config/minutes
+{ printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:3280\nANTHROPIC_API_KEY='; sudo key-gate add minutes anthropic; } > ~/.config/minutes/key-gate.env
+```
+
+`minutes serve` loads it with `EnvironmentFile=%h/.config/minutes/key-gate.env` in its systemd unit. For one command, load it in a subshell: `(set -a; . ~/.config/minutes/key-gate.env; minutes transcribe ...)`. Without key-gate, set `ANTHROPIC_API_KEY` to a key from the [Claude Console](https://console.anthropic.com) instead.
+
+Without a key or pass, nothing is sent and the transcripts are as the speech model wrote them. If Claude fails, for example when key-gate refuses because NordVPN is off, the command prints why and the transcripts stay as the speech model wrote them; transcribe the recording again to retry.
 
 ## Use it from your other devices
 
